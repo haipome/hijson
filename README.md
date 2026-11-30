@@ -4,7 +4,7 @@ A small JSON library for C: one header and one source file, about 2,000 lines to
 
 Reading parses a text into an immutable tree of values and returns its root. Every value and every string belongs to the root and is released by a single `json_free()`. Writing goes through a `json_writer` that emits text directly, without building a tree first.
 
-The API is in the style of jansson, with every name starting with `json_`. Parsing is 3 to 18 times faster than jansson, mostly because a whole tree costs a few allocations instead of one per value. hijson does not try to be the fastest library: yyjson parses 1.5 to 5 times faster still, and is ten times the size.
+The API is in the style of jansson, with every name starting with `json_`. It is about ten times faster than jansson on the messages a server exchanges, mostly because a whole tree costs a few allocations instead of one per value, and a message is written without building a tree at all. hijson does not try to be the fastest library: yyjson parses 1.5 to 5 times faster still, and is ten times the size.
 
 The parser is strict. It accepts RFC 8259 JSON in UTF-8 and nothing else.
 
@@ -39,6 +39,7 @@ json_free(root);        /* `name` and `tag` are gone with it */
 - **Queries never fail.** Each one accepts NULL and returns NULL, 0 or false when the value is missing or has another type. This is why the lookups above are chained without a check in between. Use the `json_is_xxx()` functions when the difference between a missing value and a zero matters.
 - **The root owns everything.** `json_parse()` returns the only pointer that is not `const`, and `json_free()` takes only that one, so the compiler warns when a value from inside the tree is passed to it. There is no reference counting: every value and string lives until `json_free(root)`, and what has to outlive it must be copied.
 - **Arrays are indexed in O(1)** with `json_arr_size()` and `json_arr_get()`.
+- **The loops evaluate the array or object once**, so it can be a lookup, as with `tags` above.
 - **Objects keep the order of their keys** and are searched linearly. When a key appears twice, `json_obj_get()` returns the first one. `json_obj_key()` and `json_obj_val()` reach a pair by position, and `json_obj_foreach` walks all of them.
 - **Strings are NUL-terminated UTF-8.** `json_get_len()` gives the length in bytes, which is needed for a string that contains `\u0000`.
 - **`json_parse()` copies the text.** `json_parse_inplace()` parses a buffer in place instead and saves the copy. It modifies the buffer, the buffer has to outlive the root, and it has to end with a NUL that `len` does not count: `data[len] == '\0'`.
@@ -180,18 +181,30 @@ Not provided: changing a tree in place, reference counting, `json_pack()` and `j
 
 ## Performance
 
-Throughput in MB/s, as parse / write. Parsing includes freeing the result; writing produces compact text from parsed values.
+A server does three different things with JSON: it builds a message from fields, it parses a message and reads some fields, and sometimes it passes a parsed message on with a change. They cost differently, so they are measured separately. Time for one message, in nanoseconds:
+
+| | hijson | jansson 2.14 | yyjson |
+|---|--------|--------------|--------|
+| Build a reply of 250 bytes from fields | 230 | 2470 | 195 |
+| Parse a request of 239 bytes and read 6 fields | 305 | 3330 | 140 |
+| Parse 250 bytes, change one field, write them back | 545 | 5260 | 420 |
+
+`make bench` measures the hijson column; the messages are in `bench/bench.c`. For the first row jansson and yyjson build a tree and then write it. For the third, jansson changes the parsed tree, and yyjson copies the parsed document into one that can be changed.
+
+For large texts, throughput in MB/s, as parse / write back. Parsing includes freeing the result; writing back produces compact text from the parsed values.
 
 | File | hijson | jansson 2.14 | jansson master | yyjson |
 |------|--------|--------------|----------------|--------|
-| twitter.json (mostly strings) | 1510 / 1394 | 83 / 233 | 80 / 228 | 3238 / 4566 |
-| citm_catalog.json (mostly structure) | 2031 / 859 | 118 / 118 | 113 / 114 | 3164 / 2984 |
-| a list of 60,000 trades with short decimals | 746 / 378 | 45 / 78 | 36 / 136 | 1105 / 944 |
-| canada.json (coordinates of 15 to 17 digits) | 210 / 83 | 58 / 58 | 45 / 148 | 1110 / 1003 |
+| twitter.json (mostly strings) | 1640 / 2260 | 87 / 228 | 89 / 251 | 3250 / 4600 |
+| citm_catalog.json (mostly structure) | 2000 / 1060 | 116 / 119 | 119 / 118 | 3160 / 3000 |
+| a list of 60,000 trades with short decimals | 770 / 480 | 47 / 80 | 36 / 144 | 1120 / 980 |
+| canada.json (coordinates of 15 to 17 digits) | 215 / 105 | 62 / 59 | 48 / 146 | 1105 / 1000 |
 
-Measured in December 2026 with gcc 13 at `-O2` on one virtual machine (Xeon, 2.3 GHz), taking the best run of each; results moved by about 15% between runs. The benchmark program is not part of this repository.
+`make bench FILES="a.json b.json"` measures hijson on files of your own.
 
-For a small message the cost per call matters more than the throughput. On the same machine a request of 240 bytes is parsed in about 0.30 microseconds, and a reply of 250 bytes is written in about 0.26. jansson 2.14 takes 3.7 and 2.7.
+Writing back is not the same work as building a text from fields. A string that was parsed is known to need no escaping, and is copied as it is; a string that comes from the program has to be checked first. This holds for `json_parse()` and `json_parse_file()`. With `json_parse_inplace()` the text belongs to the caller, so its strings are checked again when they are written.
+
+Measured in December 2026 with gcc 13 at `-O2` on one virtual machine (Xeon, 2.3 GHz, shared), taking the best run of each. Results moved by about 15% between runs, so a difference smaller than that means nothing. The programs for the other libraries are not part of this repository.
 
 The one case where hijson is behind jansson is writing canada.json against jansson master, which has a dedicated algorithm for printing doubles. hijson prints a double that needs 16 or 17 significant digits with `snprintf()`. This is left as it is on purpose: a number that needs that much precision is usually sent as a string.
 
@@ -210,9 +223,10 @@ make example
 make test                               # unit tests and out-of-memory tests, under ASan and UBSan
 make conformance SUITE=<dir>            # JSONTestSuite, <dir> is its test_parsing directory
 make fuzz CORPUS=<dir> ITER=1000000     # mutation fuzzing from the JSON files in <dir>
+make bench                              # timings, see Performance
 ```
 
-- The unit tests cover every function, 980 checks in all.
+- The unit tests cover every function, 1023 checks in all.
 - The out-of-memory tests fail each allocation of the parser and of the writer in turn, and check that the error is reported and nothing leaks.
 - Of [JSONTestSuite](https://github.com/nst/JSONTestSuite), all 95 files that must be accepted are accepted and all 188 that must be rejected are rejected.
 - `tests/fuzz.c` checks that the three ways to parse agree, and that whatever was parsed can be written and parses back to the same text. It works with libFuzzer, and has a mutator of its own for when libFuzzer is not available.

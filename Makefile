@@ -5,7 +5,7 @@ CC     ?= cc
 CFLAGS ?= -std=c99 -O1 -g -Wall -Wextra -pedantic
 SAN    ?= -fsanitize=address,undefined -fno-sanitize-recover=all
 
-.PHONY: test example conformance fuzz clean
+.PHONY: test example bench conformance fuzz clean
 
 # Unit tests and out-of-memory tests.
 test: build/test build/test_oom
@@ -14,6 +14,11 @@ test: build/test build/test_oom
 
 # A tour of the API, see example/example.c.
 example: build/example
+
+# Timings, see bench/bench.c. Built without the sanitizers.
+#     make bench [FILES="a.json b.json"]
+bench: build/bench
+	./build/bench $(FILES)
 
 # Standard conformance. Needs https://github.com/nst/JSONTestSuite:
 #     make conformance SUITE=/path/to/JSONTestSuite/test_parsing
@@ -34,6 +39,10 @@ fuzz: build/fuzz
 build/example: hijson.c hijson.h example/example.c
 	@mkdir -p build
 	$(CC) $(CFLAGS) -I. hijson.c example/example.c -o $@
+
+build/bench: hijson.c hijson.h bench/bench.c
+	@mkdir -p build
+	$(CC) -std=c99 -O2 -DNDEBUG -Wall -Wextra -pedantic -I. hijson.c bench/bench.c -o $@
 
 build/test: hijson.c hijson.h tests/test.c
 	@mkdir -p build
