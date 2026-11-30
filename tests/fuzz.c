@@ -109,26 +109,26 @@ static char *write_val(const json_val *v, uint32_t wflags, size_t *len)
 }
 
 /* The text written from `doc` must parse back to exactly the same text. */
-static void check_stable(const json_doc *doc, uint32_t pflags)
+static void check_stable(const json_val *doc, uint32_t pflags)
 {
     static const uint32_t modes[] = {0, JSON_WRITE_PRETTY, JSON_WRITE_ESCAPE_UNICODE,
                                      JSON_WRITE_PRETTY | JSON_WRITE_ESCAPE_UNICODE};
     size_t len, len2, i;
-    char *compact = write_val(json_doc_root(doc), 0, &len);
+    char *compact = write_val(doc, 0, &len);
 
     for (i = 0; i < sizeof(modes) / sizeof(modes[0]); i++) {
         size_t n;
-        char *text = write_val(json_doc_root(doc), modes[i], &n);
-        json_doc *again = json_parse(text, n, pflags, NULL);
+        char *text = write_val(doc, modes[i], &n);
+        json_val *again = json_parse(text, n, pflags, NULL);
         char *back;
 
         ENSURE(again != NULL);
-        walk(json_doc_root(again));
-        back = write_val(json_doc_root(again), 0, &len2);
+        walk(again);
+        back = write_val(again, 0, &len2);
         ENSURE(len == len2 && memcmp(compact, back, len) == 0);
         free(back);
         free(text);
-        json_doc_free(again);
+        json_free(again);
     }
     free(compact);
 }
@@ -139,7 +139,7 @@ static void fuzz_parser(const uint8_t *data, size_t size)
     char *a = malloc(size ? size : 1);
     char *b = malloc(size ? size : 1);
     json_err err, err_raw, err_copy;
-    json_doc *doc, *raw, *copy;
+    json_val *doc, *raw, *copy;
     size_t i;
 
     nul_in_keys = false;
@@ -166,18 +166,18 @@ static void fuzz_parser(const uint8_t *data, size_t size)
         ENSURE(err.code == JSON_ERR_NUMBER);
 
     if (doc != NULL) {
-        walk(json_doc_root(doc));
-        walk(json_doc_root(copy));
+        walk(doc);
+        walk(copy);
         check_stable(doc, 0);
         check_stable(copy, 0);
     }
     if (raw != NULL) {
-        walk(json_doc_root(raw));
+        walk(raw);
         check_stable(raw, JSON_PARSE_NUM_RAW);
     }
-    json_doc_free(doc);
-    json_doc_free(raw);
-    json_doc_free(copy);
+    json_free(doc);
+    json_free(raw);
+    json_free(copy);
     free(a);
     free(b);
 }
@@ -215,11 +215,11 @@ static void fuzz_writer(const uint8_t *data, size_t size)
     }
     text = json_writer_data(w, &len);
     if (text != NULL) {
-        json_doc *doc = json_parse(text, len, 0, NULL);
+        json_val *doc = json_parse(text, len, 0, NULL);
         ENSURE(doc != NULL);
         nul_in_keys = true;     /* keys are arbitrary bytes here */
-        walk(json_doc_root(doc));
-        json_doc_free(doc);
+        walk(doc);
+        json_free(doc);
     } else {
         ENSURE(json_writer_error(w) != JSON_OK);
     }

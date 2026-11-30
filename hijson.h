@@ -1,9 +1,9 @@
 /*
  * hijson - a small, clean JSON library for C.
  *
- * Reading: json_parse() builds an immutable document. Query it with
- *          json_get_xxx / json_arr_xxx / json_obj_xxx and release everything
- *          with a single json_doc_free().
+ * Reading: json_parse() returns the root of an immutable tree of values.
+ *          Query it with json_get_xxx / json_arr_xxx / json_obj_xxx and
+ *          release everything with a single json_free().
  * Writing: json_writer emits JSON text directly. No tree is built.
  *
  * Usage:   copy hijson.h and hijson.c into your project. Requires C99.
@@ -57,9 +57,13 @@ typedef struct json_err {
 /* ------------------------------------------------------------------------
  * Reading
  *
- * A json_doc owns all memory of a parsed text. Every json_val and every
- * string returned below points into the doc and stays valid until
- * json_doc_free(). Values are immutable.
+ * json_parse() returns the root value of the parsed text. The root owns
+ * all memory: every value and every string reached from it stays valid
+ * until json_free(root). Values are immutable.
+ *
+ * The root is the only pointer that is not const, which is what tells it
+ * apart from the values found inside it: keep it as json_parse() returned
+ * it and give it back to json_free().
  *
  * All query functions accept NULL and return false / 0 / NULL on NULL or
  * on a type mismatch, so lookups can be chained without checks:
@@ -67,7 +71,6 @@ typedef struct json_err {
  *     json_get_int(json_obj_get(json_obj_get(root, "a"), "b"))
  * --------------------------------------------------------------------- */
 
-typedef struct json_doc json_doc;
 typedef struct json_val json_val;
 
 typedef enum json_type {
@@ -86,19 +89,21 @@ typedef enum json_type {
 
 /*
  * Parse strict RFC 8259 JSON. The input must be valid UTF-8 and contain
- * exactly one value. `err` may be NULL. Returns NULL on error.
+ * exactly one value. `err` may be NULL. Returns the root value, or NULL on
+ * error.
  *
  * json_parse()         copies the input, `data` is not needed afterwards.
  * json_parse_insitu()  parses in place without copying: `data` is modified
- *                      and must outlive the doc.
+ *                      and must outlive the root.
  * json_parse_file()    reads and parses a whole file.
  */
-json_doc *json_parse(const char *data, size_t len, uint32_t flags, json_err *err);
-json_doc *json_parse_insitu(char *data, size_t len, uint32_t flags, json_err *err);
-json_doc *json_parse_file(const char *path, uint32_t flags, json_err *err);
+json_val *json_parse(const char *data, size_t len, uint32_t flags, json_err *err);
+json_val *json_parse_insitu(char *data, size_t len, uint32_t flags, json_err *err);
+json_val *json_parse_file(const char *path, uint32_t flags, json_err *err);
 
-void            json_doc_free(json_doc *doc);
-const json_val *json_doc_root(const json_doc *doc);
+/* Free a root and everything under it. NULL is allowed. A value that is
+ * not a root is left alone. */
+void json_free(json_val *root);
 
 /* Type. json_get_type(NULL) returns JSON_TYPE_NULL, use json_is_null() to
  * tell a real null from a missing value. */

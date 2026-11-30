@@ -27,8 +27,7 @@ static void print(json_writer *w)
 static void handle_request(json_writer *w, const char *text)
 {
     json_err err;
-    json_doc *doc = json_parse(text, strlen(text), 0, &err);
-    const json_val *root = json_doc_root(doc);
+    json_val *root = json_parse(text, strlen(text), 0, &err);
     const json_val *params = json_obj_get(root, "params");
     const char *method = json_get_str(json_obj_get(root, "method"));
     const char *problem = NULL;
@@ -39,7 +38,7 @@ static void handle_request(json_writer *w, const char *text)
     /* Every query accepts NULL and answers NULL, 0 or false for a value
      * that is missing or of another type. So the lookups above were safe
      * even if parsing failed, and only what matters is checked here. */
-    if (doc == NULL) {
+    if (root == NULL) {
         problem = err.msg;
     } else if (method == NULL || strcmp(method, "sum") != 0) {
         problem = "unknown method";
@@ -65,7 +64,7 @@ static void handle_request(json_writer *w, const char *text)
         json_begin_obj(w);
         json_put_key(w, "message");
         json_put_str(w, problem);
-        if (doc == NULL) {
+        if (root == NULL) {
             json_put_key(w, "line");
             json_put_uint(w, err.line);
             json_put_key(w, "col");
@@ -75,9 +74,9 @@ static void handle_request(json_writer *w, const char *text)
     }
     json_end_obj(w);
 
-    /* Frees every value and string of the document. The reply holds its
+    /* Frees every value and string of the request. The reply holds its
      * own copy of the id. */
-    json_doc_free(doc);
+    json_free(root);
 }
 
 /*
@@ -87,15 +86,14 @@ static void handle_request(json_writer *w, const char *text)
 static void raw_numbers(json_writer *w)
 {
     const char *text = "{\"price\": 1.10, \"volume\": 123456789012345678901234567890}";
-    json_doc *doc = json_parse(text, strlen(text), JSON_PARSE_NUM_RAW, NULL);
-    const json_val *root = json_doc_root(doc);
+    json_val *root = json_parse(text, strlen(text), JSON_PARSE_NUM_RAW, NULL);
 
     printf("price as text: %s\n", json_get_str(json_obj_get(root, "price")));
 
     json_writer_reset(w);
     json_put_val(w, root);
     print(w);
-    json_doc_free(doc);
+    json_free(root);
 }
 
 static const char *type_name(const json_val *v)
@@ -116,8 +114,8 @@ static void config_file(const char *path)
 {
     json_writer *w = json_writer_new(JSON_WRITE_PRETTY);
     json_err err;
-    json_doc *doc;
-    const json_val *root, *v;
+    json_val *root;
+    const json_val *v;
     const char *key;
     size_t i;
 
@@ -146,18 +144,17 @@ static void config_file(const char *path)
     print(w);
     json_writer_free(w);
 
-    doc = json_parse_file(path, 0, &err);
-    if (doc == NULL) {
+    root = json_parse_file(path, 0, &err);
+    if (root == NULL) {
         printf("%s:%zu:%zu: %s\n", path, err.line, err.col, err.msg);
         return;
     }
-    root = json_doc_root(doc);
     printf("workers = %lld, second peer = %s\n",
            (long long)json_get_int(json_obj_get(root, "workers")),
            json_get_str(json_arr_get(json_obj_get(root, "peers"), 1)));
     json_obj_foreach(root, i, key, v)
         printf("  %-8s %s\n", key, type_name(v));
-    json_doc_free(doc);
+    json_free(root);
     remove(path);
 }
 

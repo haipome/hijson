@@ -2,9 +2,9 @@
 
 A small JSON library for C: one header and one source file, about 1,700 lines together, with no dependency other than the standard library.
 
-Reading parses a text into an immutable document. Every value and every string belongs to the document and is released by a single `json_doc_free()`. Writing goes through a `json_writer` that emits text directly, without building a tree first.
+Reading parses a text into an immutable tree of values and returns its root. Every value and every string belongs to the root and is released by a single `json_free()`. Writing goes through a `json_writer` that emits text directly, without building a tree first.
 
-The API is in the style of jansson, with every name starting with `json_`. Parsing is 3 to 10 times faster than jansson, mostly because a document costs a few allocations instead of one per value. hijson does not try to be the fastest library: yyjson parses 3 to 6 times faster still, and is more than ten times the size.
+The API is in the style of jansson, with every name starting with `json_`. Parsing is 3 to 10 times faster than jansson, mostly because a whole tree costs a few allocations instead of one per value. hijson does not try to be the fastest library: yyjson parses 3 to 6 times faster still, and is more than ten times the size.
 
 The parser is strict. It accepts RFC 8259 JSON in UTF-8 and nothing else.
 
@@ -19,13 +19,12 @@ Copy `hijson.h` and `hijson.c` into your project and compile them with it. They 
 ```c
 const char *text = "{\"id\": 42, \"user\": {\"name\": \"haipo\"}, \"tags\": [\"a\", \"b\"]}";
 json_err err;
-json_doc *doc = json_parse(text, strlen(text), 0, &err);
-if (doc == NULL) {
+json_val *root = json_parse(text, strlen(text), 0, &err);
+if (root == NULL) {
     fprintf(stderr, "line %zu, column %zu: %s\n", err.line, err.col, err.msg);
     return;
 }
 
-const json_val *root = json_doc_root(doc);
 int64_t id = json_get_int(json_obj_get(root, "id"));
 const char *name = json_get_str(json_obj_get(json_obj_get(root, "user"), "name"));
 
@@ -34,15 +33,15 @@ const json_val *tag;
 json_arr_foreach(json_obj_get(root, "tags"), i, tag)
     printf("%s\n", json_get_str(tag));
 
-json_doc_free(doc);     /* `name` and `tag` are gone with it */
+json_free(root);        /* `name` and `tag` are gone with it */
 ```
 
 - **Queries never fail.** Each one accepts NULL and returns NULL, 0 or false when the value is missing or has another type. This is why the lookups above are chained without a check in between. Use the `json_is_xxx()` functions when the difference between a missing value and a zero matters.
-- **Values live as long as the document.** There is no reference counting. Copy what has to outlive `json_doc_free()`.
+- **The root owns everything.** `json_parse()` returns the only pointer that is not `const`, and `json_free()` takes only that one, so the compiler warns when a value from inside the tree is passed to it. There is no reference counting: every value and string lives until `json_free(root)`, and what has to outlive it must be copied.
 - **Arrays are indexed in O(1)** with `json_arr_size()` and `json_arr_get()`.
 - **Objects keep the order of their keys** and are searched linearly. When a key appears twice, `json_obj_get()` returns the first one. `json_obj_key()` and `json_obj_val()` reach a pair by position, and `json_obj_foreach` walks all of them.
 - **Strings are NUL-terminated UTF-8.** `json_get_len()` gives the length in bytes, which is needed for a string that contains `\u0000`.
-- **`json_parse()` copies the text.** `json_parse_insitu()` parses a buffer in place instead: it saves the copy, but it modifies the buffer, and the buffer has to outlive the document.
+- **`json_parse()` copies the text.** `json_parse_insitu()` parses a buffer in place instead: it saves the copy, but it modifies the buffer, and the buffer has to outlive the root.
 
 ## Writing
 
@@ -74,9 +73,9 @@ json_writer_free(w);
 - **`json_put_raw()` appends bytes as they are**, for a value that is already JSON, such as a decimal amount kept as text.
 - **`json_writer_reset()` starts a new value** in the same buffer, so one writer can serve a whole loop.
 
-## Changing a document
+## Changing what was parsed
 
-A document is immutable, and there is no function that sets or removes a value. To change a document, write a new one. `json_put_val()` copies a parsed value, with everything under it, into a writer, so each part that stays the same costs one line.
+Parsed values are immutable, and there is no function that sets or removes one. To change a JSON text, write a new one. `json_put_val()` copies a parsed value, with everything under it, into a writer, so each part that stays the same costs one line.
 
 ```c
 /* reply with the id of the request, whatever its type */
@@ -108,7 +107,7 @@ With the flag `JSON_PARSE_NUM_RAW` numbers are not converted at all. `json_is_nu
 ## Files
 
 ```c
-json_doc *doc = json_parse_file("config.json", 0, &err);
+json_val *root = json_parse_file("config.json", 0, &err);
 
 if (json_writer_to_file(w, "config.json") != 0)
     fprintf(stderr, "cannot write config.json\n");
@@ -134,7 +133,7 @@ A failed parse returns NULL and fills in the `json_err` it was given: `code`, th
 
 **What the parser rejects.** Comments, trailing commas, single quotes, `NaN` and `Infinity`, a byte order mark, control characters inside a string, invalid UTF-8, a `\u` escape of half a surrogate pair, anything after the value except whitespace, and nesting deeper than 512 levels. There is no flag to accept any of these.
 
-**Threads.** The library has no global state. A document can be read from several threads at once. A writer belongs to one thread at a time.
+**Threads.** The library has no global state. Parsed values can be read from several threads at once. A writer belongs to one thread at a time.
 
 **Build-time options.** Define them when compiling `hijson.c`: `JSON_MAX_DEPTH` changes the nesting limit (512 by default), and `JSON_MALLOC`, `JSON_REALLOC` and `JSON_FREE` replace the allocator.
 
@@ -148,7 +147,7 @@ A failed parse returns NULL and fills in the `json_err` it was given: `code`, th
 |---------|--------|
 | `json_loads()`, `json_loadb()` | `json_parse()` |
 | `json_load_file()` | `json_parse_file()` |
-| `json_decref()` on the root | `json_doc_free()` |
+| `json_decref()` on the root | `json_free()` |
 | `json_object_get()`, `json_array_get()` | `json_obj_get()`, `json_arr_get()` |
 | `json_string_value()`, `json_integer_value()`, `json_real_value()` | `json_get_str()`, `json_get_int()`, `json_get_real()` |
 | `json_object_foreach`, `json_array_foreach` | `json_obj_foreach`, `json_arr_foreach` |
@@ -162,7 +161,7 @@ Not provided: changing a tree in place, reference counting, `json_pack()` and `j
 
 ## Performance
 
-Throughput in MB/s, as parse / write. Parsing includes freeing the document; writing produces compact text from a parsed document.
+Throughput in MB/s, as parse / write. Parsing includes freeing the result; writing produces compact text from parsed values.
 
 | File | hijson | jansson 2.14 | jansson master | yyjson |
 |------|--------|--------------|----------------|--------|
@@ -192,7 +191,7 @@ make conformance SUITE=<dir>            # JSONTestSuite, <dir> is its test_parsi
 make fuzz CORPUS=<dir> ITER=1000000     # mutation fuzzing from the JSON files in <dir>
 ```
 
-- The unit tests cover every function, 384 checks in all.
+- The unit tests cover every function, 392 checks in all.
 - The out-of-memory tests fail each allocation of the parser and of the writer in turn, and check that the error is reported and nothing leaks.
 - Of [JSONTestSuite](https://github.com/nst/JSONTestSuite), all 95 files that must be accepted are accepted and all 188 that must be rejected are rejected.
 - `tests/fuzz.c` checks that the three ways to parse agree, and that whatever was parsed can be written and parses back to the same text. It works with libFuzzer, and has a mutator of its own for when libFuzzer is not available.

@@ -32,22 +32,22 @@ static char *read_file(const char *path, size_t *len)
 }
 
 /* Write `doc`, parse the result, write again: both texts must be equal. */
-static int stable(const json_doc *doc, uint32_t wflags)
+static int stable(const json_val *doc, uint32_t wflags)
 {
     json_writer *w1 = json_writer_new(wflags);
     json_writer *w2 = json_writer_new(wflags);
     size_t n1 = 0, n2 = 0;
     const char *s1, *s2;
-    json_doc *again;
+    json_val *again;
     int ok;
 
-    json_put_val(w1, json_doc_root(doc));
+    json_put_val(w1, doc);
     s1 = json_writer_data(w1, &n1);
     again = s1 ? json_parse(s1, n1, 0, NULL) : NULL;
-    json_put_val(w2, json_doc_root(again));
+    json_put_val(w2, again);
     s2 = json_writer_data(w2, &n2);
     ok = s1 != NULL && again != NULL && s2 != NULL && n1 == n2 && memcmp(s1, s2, n1) == 0;
-    json_doc_free(again);
+    json_free(again);
     json_writer_free(w1);
     json_writer_free(w2);
     return ok;
@@ -61,7 +61,7 @@ int main(int argc, char **argv)
         size_t len = 0;
         char *text = read_file(argv[i], &len);
         char *copy;
-        json_doc *doc, *insitu, *from_file;
+        json_val *doc, *insitu, *from_file;
         char verdict;
 
         if (text == NULL) {
@@ -84,9 +84,9 @@ int main(int argc, char **argv)
             verdict = '!';
         printf("%c %s\n", verdict, argv[i]);
 
-        json_doc_free(doc);
-        json_doc_free(insitu);
-        json_doc_free(from_file);
+        json_free(doc);
+        json_free(insitu);
+        json_free(from_file);
         free(copy);
         free(text);
     }

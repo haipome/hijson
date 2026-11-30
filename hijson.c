@@ -22,8 +22,8 @@
  * Values
  *
  * A value is 16 bytes: a tag and a payload. The tag keeps the json_type in
- * bits 0-2, the kind of number in bits 3-4, and a length in bits 8-63:
- * string bytes, array items or object pairs.
+ * bits 0-2, the kind of number in bits 3-4, the mark of a root in bit 5,
+ * and a length in bits 8-63: string bytes, array items or object pairs.
  *
  * The children of a container are stored contiguously. An array of n items
  * has n children, an object of n pairs has 2n: key, value, key, value ...
@@ -31,6 +31,7 @@
 
 #define TYPE_MASK   0x07
 #define KIND_MASK   0x1f
+#define ROOT_FLAG   0x20
 #define LEN_SHIFT   8
 
 #define KIND_SINT   (JSON_TYPE_NUM | 0 << 3)    /* negative integer, in u.i */
@@ -50,11 +51,12 @@ struct json_val {
     } u;
 };
 
-struct json_doc {
-    json_val  root;
+/* What json_parse() returns is the `root` member of one of these. */
+typedef struct json_doc {
+    json_val  root;     /* must stay first, json_free() casts it back */
     json_val *vals;     /* the children of every container */
     char     *text;     /* owned text the strings point into, or NULL */
-};
+} json_doc;
 
 static json_type type_of(const json_val *v)
 {
@@ -680,6 +682,7 @@ static json_doc *doc_new(parser *ps, const json_val *root, char *text, bool own)
         return NULL;
     }
     doc->root = *root;
+    doc->root.tag |= ROOT_FLAG;
     doc->vals = ps->arena;
     doc->text = own ? text : NULL;
 
@@ -727,9 +730,9 @@ static void set_err(json_err *err, int code, const char *msg, size_t pos, size_t
 /*
  * Parse `len` bytes at `text`, modifying them. If `own` is set the text was
  * allocated with JSON_MALLOC, has one spare byte after `len`, and is freed
- * here on failure or by json_doc_free() later.
+ * here on failure or by json_free() later.
  */
-static json_doc *doc_parse(char *text, size_t len, uint32_t flags, json_err *err, bool own)
+static json_val *doc_parse(char *text, size_t len, uint32_t flags, json_err *err, bool own)
 {
     parser ps;
     json_val root;
@@ -760,10 +763,10 @@ static json_doc *doc_parse(char *text, size_t len, uint32_t flags, json_err *err
         return NULL;
     }
     set_err(err, JSON_OK, "ok", 0, 0, 0);
-    return doc;
+    return &doc->root;
 }
 
-json_doc *json_parse(const char *data, size_t len, uint32_t flags, json_err *err)
+json_val *json_parse(const char *data, size_t len, uint32_t flags, json_err *err)
 {
     char *text = JSON_MALLOC(len + 1);
 
@@ -776,12 +779,12 @@ json_doc *json_parse(const char *data, size_t len, uint32_t flags, json_err *err
     return doc_parse(text, len, flags, err, true);
 }
 
-json_doc *json_parse_insitu(char *data, size_t len, uint32_t flags, json_err *err)
+json_val *json_parse_insitu(char *data, size_t len, uint32_t flags, json_err *err)
 {
     return doc_parse(data, len, flags, err, false);
 }
 
-json_doc *json_parse_file(const char *path, uint32_t flags, json_err *err)
+json_val *json_parse_file(const char *path, uint32_t flags, json_err *err)
 {
     FILE *fp = path != NULL ? fopen(path, "rb") : NULL;
     char *text = NULL;
@@ -821,18 +824,15 @@ fail:
     return NULL;
 }
 
-void json_doc_free(json_doc *doc)
+void json_free(json_val *root)
 {
-    if (doc != NULL) {
+    json_doc *doc = (json_doc *)root;
+
+    if (root != NULL && (root->tag & ROOT_FLAG)) {
         JSON_FREE(doc->vals);
         JSON_FREE(doc->text);
         JSON_FREE(doc);
     }
-}
-
-const json_val *json_doc_root(const json_doc *doc)
-{
-    return doc != NULL ? &doc->root : NULL;
 }
 
 /* ------------------------------------------------------------------------

@@ -80,28 +80,28 @@ static char *make_text(size_t *len)
     return text;
 }
 
-typedef json_doc *(*parse_fn)(const char *text, size_t len, json_err *err);
+typedef json_val *(*parse_fn)(const char *text, size_t len, json_err *err);
 
-static json_doc *parse_copy(const char *text, size_t len, json_err *err)
+static json_val *parse_copy(const char *text, size_t len, json_err *err)
 {
     return json_parse(text, len, 0, err);
 }
 
-static json_doc *parse_raw(const char *text, size_t len, json_err *err)
+static json_val *parse_raw(const char *text, size_t len, json_err *err)
 {
     return json_parse(text, len, JSON_PARSE_NUM_RAW, err);
 }
 
 static char scratch[1 << 16];
 
-static json_doc *parse_insitu(const char *text, size_t len, json_err *err)
+static json_val *parse_insitu(const char *text, size_t len, json_err *err)
 {
     memcpy(scratch, text, len);
     return json_parse_insitu(scratch, len, 0, err);
 }
 
 /* a raw number that fills the in-situ buffer needs its own copy */
-static json_doc *parse_insitu_raw_number(const char *text, size_t len, json_err *err)
+static json_val *parse_insitu_raw_number(const char *text, size_t len, json_err *err)
 {
     (void)text;
     (void)len;
@@ -111,7 +111,7 @@ static json_doc *parse_insitu_raw_number(const char *text, size_t len, json_err 
 
 static const char *file_path = "/tmp/hijson_oom.json";
 
-static json_doc *parse_file(const char *text, size_t len, json_err *err)
+static json_val *parse_file(const char *text, size_t len, json_err *err)
 {
     (void)text;
     (void)len;
@@ -124,14 +124,14 @@ static void run_parse(const char *name, parse_fn fn, const char *text, size_t le
 
     for (n = 0; n < 1000; n++) {
         json_err err;
-        json_doc *doc;
+        json_val *doc;
 
         fail_after = n;
         doc = fn(text, len, &err);
         fail_after = -1;
         if (doc != NULL) {
             CHECK(err.code == JSON_OK);
-            json_doc_free(doc);
+            json_free(doc);
             CHECK(live == 0);
             printf("%-24s ok after %ld failed allocations\n", name, n);
             return;
@@ -172,9 +172,9 @@ static void run_writer(uint32_t flags)
         text = json_writer_data(w, NULL);
         fail_after = -1;
         if (text != NULL) {
-            json_doc *doc = json_parse(text, strlen(text), 0, NULL);
-            CHECK(json_arr_size(json_doc_root(doc)) == 400);
-            json_doc_free(doc);
+            json_val *doc = json_parse(text, strlen(text), 0, NULL);
+            CHECK(json_arr_size(doc) == 400);
+            json_free(doc);
             json_writer_free(w);
             CHECK(live == 0);
             printf("%-24s ok after %ld failed allocations\n", "writer", n);
