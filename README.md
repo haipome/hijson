@@ -1,0 +1,202 @@
+# hijson
+
+A small JSON library for C: one header and one source file, about 1,700 lines together, with no dependency other than the standard library.
+
+Reading parses a text into an immutable document. Every value and every string belongs to the document and is released by a single `json_doc_free()`. Writing goes through a `json_writer` that emits text directly, without building a tree first.
+
+The API is in the style of jansson, with every name starting with `json_`. Parsing is 3 to 10 times faster than jansson, mostly because a document costs a few allocations instead of one per value. hijson does not try to be the fastest library: yyjson parses 3 to 6 times faster still, and is more than ten times the size.
+
+The parser is strict. It accepts RFC 8259 JSON in UTF-8 and nothing else.
+
+`hijson.h` is the reference: every function is documented there.
+
+## Use
+
+Copy `hijson.h` and `hijson.c` into your project and compile them with it. They need a C99 compiler. There is nothing to configure.
+
+## Reading
+
+```c
+const char *text = "{\"id\": 42, \"user\": {\"name\": \"haipo\"}, \"tags\": [\"a\", \"b\"]}";
+json_err err;
+json_doc *doc = json_parse(text, strlen(text), 0, &err);
+if (doc == NULL) {
+    fprintf(stderr, "line %zu, column %zu: %s\n", err.line, err.col, err.msg);
+    return;
+}
+
+const json_val *root = json_doc_root(doc);
+int64_t id = json_get_int(json_obj_get(root, "id"));
+const char *name = json_get_str(json_obj_get(json_obj_get(root, "user"), "name"));
+
+size_t i;
+const json_val *tag;
+json_arr_foreach(json_obj_get(root, "tags"), i, tag)
+    printf("%s\n", json_get_str(tag));
+
+json_doc_free(doc);     /* `name` and `tag` are gone with it */
+```
+
+- **Queries never fail.** Each one accepts NULL and returns NULL, 0 or false when the value is missing or has another type. This is why the lookups above are chained without a check in between. Use the `json_is_xxx()` functions when the difference between a missing value and a zero matters.
+- **Values live as long as the document.** There is no reference counting. Copy what has to outlive `json_doc_free()`.
+- **Arrays are indexed in O(1)** with `json_arr_size()` and `json_arr_get()`.
+- **Objects keep the order of their keys** and are searched linearly. When a key appears twice, `json_obj_get()` returns the first one. `json_obj_key()` and `json_obj_val()` reach a pair by position, and `json_obj_foreach` walks all of them.
+- **Strings are NUL-terminated UTF-8.** `json_get_len()` gives the length in bytes, which is needed for a string that contains `\u0000`.
+- **`json_parse()` copies the text.** `json_parse_insitu()` parses a buffer in place instead: it saves the copy, but it modifies the buffer, and the buffer has to outlive the document.
+
+## Writing
+
+```c
+json_writer *w = json_writer_new(0);    /* or JSON_WRITE_PRETTY */
+
+json_begin_obj(w);
+json_put_key(w, "id");
+json_put_int(w, 42);
+json_put_key(w, "price");
+json_put_real(w, 1.5);
+json_put_key(w, "tags");
+json_begin_arr(w);
+json_put_str(w, "a");
+json_put_str(w, "b");
+json_end_arr(w);
+json_end_obj(w);
+
+size_t len;
+const char *out = json_writer_data(w, &len);    /* {"id":42,"price":1.5,"tags":["a","b"]} */
+if (out == NULL)
+    fprintf(stderr, "writer error %d\n", json_writer_error(w));
+
+json_writer_free(w);
+```
+
+- **Errors stick.** A call in the wrong place (a value in an object without a key, an end that does not match), a string that is not UTF-8, a NaN, or running out of memory sets an error on the writer, and every later call does nothing. Only the result needs a check.
+- **The writer handles the syntax**: commas, quoting, escaping and indentation.
+- **`json_put_raw()` appends bytes as they are**, for a value that is already JSON, such as a decimal amount kept as text.
+- **`json_writer_reset()` starts a new value** in the same buffer, so one writer can serve a whole loop.
+
+## Changing a document
+
+A document is immutable, and there is no function that sets or removes a value. To change a document, write a new one. `json_put_val()` copies a parsed value, with everything under it, into a writer, so each part that stays the same costs one line.
+
+```c
+/* reply with the id of the request, whatever its type */
+json_begin_obj(w);
+json_put_key(w, "id");
+json_put_val(w, json_obj_get(request, "id"));   /* null if there is none */
+json_put_key(w, "result");
+json_put_bool(w, true);
+json_end_obj(w);
+```
+
+This is the largest difference from jansson. A function that used to return a `json_t *` for its caller to attach now takes the writer and writes into it.
+
+## Numbers
+
+| Text | Read as |
+|------|---------|
+| An integer that fits in `int64_t` | `json_is_int()`, `json_get_int()` |
+| An integer that fits in `uint64_t` | `json_is_uint()`, `json_get_uint()` |
+| A number with a fraction or an exponent, or an integer too large for 64 bits | `json_is_real()`, `json_get_real()` |
+| A number too large for a double, such as `1e400` | a parse error, `JSON_ERR_NUMBER` |
+
+An integer from 0 to `INT64_MAX` is both an int and a uint. `json_get_real()` returns any number as a double.
+
+With the flag `JSON_PARSE_NUM_RAW` numbers are not converted at all. `json_is_num()` is true and `json_get_str()` returns the text as it was written, so `1.10` stays `1.10` and an integer of any length keeps all its digits. `json_put_val()` writes such a number back unchanged.
+
+`json_put_real()` writes a text that reads back as exactly the same double. Between 1e-5 and 2^53 it is the shortest such text (`0.1`, `1.0`, `65.25`). Outside that range it has 15 to 17 significant digits.
+
+## Files
+
+```c
+json_doc *doc = json_parse_file("config.json", 0, &err);
+
+if (json_writer_to_file(w, "config.json") != 0)
+    fprintf(stderr, "cannot write config.json\n");
+```
+
+Both read or write the whole file at once.
+
+## Errors
+
+A failed parse returns NULL and fills in the `json_err` it was given: `code`, the byte offset `pos`, `line` and `col` (both starting at 1), and `msg`, a short text in English. A writer reports its error through `json_writer_error()`.
+
+| Code | Meaning |
+|------|---------|
+| `JSON_ERR_NOMEM` | Out of memory. |
+| `JSON_ERR_IO` | A file could not be read or written. |
+| `JSON_ERR_SYNTAX` | The text is not JSON. |
+| `JSON_ERR_UTF8` | A string is not valid UTF-8. |
+| `JSON_ERR_DEPTH` | Arrays and objects are nested deeper than `JSON_MAX_DEPTH`. |
+| `JSON_ERR_NUMBER` | A number is too large for a double, or a NaN or an infinity was given to the writer. |
+| `JSON_ERR_USAGE` | The writer was called in an order that cannot produce JSON. |
+
+## Things to know
+
+**What the parser rejects.** Comments, trailing commas, single quotes, `NaN` and `Infinity`, a byte order mark, control characters inside a string, invalid UTF-8, a `\u` escape of half a surrogate pair, anything after the value except whitespace, and nesting deeper than 512 levels. There is no flag to accept any of these.
+
+**Threads.** The library has no global state. A document can be read from several threads at once. A writer belongs to one thread at a time.
+
+**Build-time options.** Define them when compiling `hijson.c`: `JSON_MAX_DEPTH` changes the nesting limit (512 by default), and `JSON_MALLOC`, `JSON_REALLOC` and `JSON_FREE` replace the allocator.
+
+**Keys with `\u0000`.** `json_obj_key()` returns a C string, so a key that contains `\u0000` appears cut at that point. Looking such a key up with `json_obj_getn()` and writing it back with `json_put_val()` both work.
+
+**In the same program as jansson.** hijson and jansson have no exported symbol in common, so both can be linked into one binary and code can move over file by file. One `.c` file cannot include both headers, because both define `json_type`, and `json_is_null` and `json_is_real` are macros in `jansson.h`.
+
+## Coming from jansson
+
+| jansson | hijson |
+|---------|--------|
+| `json_loads()`, `json_loadb()` | `json_parse()` |
+| `json_load_file()` | `json_parse_file()` |
+| `json_decref()` on the root | `json_doc_free()` |
+| `json_object_get()`, `json_array_get()` | `json_obj_get()`, `json_arr_get()` |
+| `json_string_value()`, `json_integer_value()`, `json_real_value()` | `json_get_str()`, `json_get_int()`, `json_get_real()` |
+| `json_object_foreach`, `json_array_foreach` | `json_obj_foreach`, `json_arr_foreach` |
+| `json_object()`, `json_object_set_new()`, `json_array_append_new()` | `json_begin_obj()`, `json_put_key()`, `json_put_xxx()`, `json_end_obj()` |
+| `json_dumps()` | `json_writer_data()` |
+| `json_dump_file()` | `json_writer_to_file()` |
+| `json_deep_copy()` | `json_put_val()` |
+| `json_error_t` | `json_err` |
+
+Not provided: changing a tree in place, reference counting, `json_pack()` and `json_unpack()`, `json_equal()`, and output with sorted keys.
+
+## Performance
+
+Throughput in MB/s, as parse / write. Parsing includes freeing the document; writing produces compact text from a parsed document.
+
+| File | hijson | jansson 2.14 | jansson master | yyjson |
+|------|--------|--------------|----------------|--------|
+| twitter.json (mostly strings) | 899 / 606 | 85 / 228 | 91 / 248 | 3337 / 4372 |
+| citm_catalog.json (mostly structure) | 1111 / 386 | 117 / 116 | 113 / 117 | 3205 / 2846 |
+| a list of 60,000 trades with short decimals | 400 / 232 | 46 / 79 | 39 / 142 | 1092 / 922 |
+| canada.json (coordinates of 15 to 17 digits) | 183 / 84 | 59 / 58 | 45 / 143 | 1116 / 1003 |
+
+Measured in November 2026 with gcc 13 at `-O2` on one virtual machine (Xeon, 2.3 GHz), taking the best run of each; results moved by about 15% between runs. The benchmark program is not part of this repository.
+
+The one case where hijson is behind jansson is writing canada.json against jansson master, which has a dedicated algorithm for printing doubles. hijson prints a double that needs 16 or 17 significant digits with `snprintf()`. This is left as it is on purpose: a number that needs that much precision is usually sent as a string.
+
+## Example
+
+`example/example.c` is a tour of the API in one program: it answers JSON-RPC style requests, passes numbers through as text, and saves and loads a configuration file.
+
+```
+make example
+./build/example
+```
+
+## Testing
+
+```
+make test                               # unit tests and out-of-memory tests, under ASan and UBSan
+make conformance SUITE=<dir>            # JSONTestSuite, <dir> is its test_parsing directory
+make fuzz CORPUS=<dir> ITER=1000000     # mutation fuzzing from the JSON files in <dir>
+```
+
+- The unit tests cover every function, 384 checks in all.
+- The out-of-memory tests fail each allocation of the parser and of the writer in turn, and check that the error is reported and nothing leaks.
+- Of [JSONTestSuite](https://github.com/nst/JSONTestSuite), all 95 files that must be accepted are accepted and all 188 that must be rejected are rejected.
+- `tests/fuzz.c` checks that the three ways to parse agree, and that whatever was parsed can be written and parses back to the same text. It works with libFuzzer, and has a mutator of its own for when libFuzzer is not available.
+
+## License
+
+MIT, see [LICENSE](LICENSE).

@@ -5,12 +5,15 @@ CC     ?= cc
 CFLAGS ?= -std=c99 -O1 -g -Wall -Wextra -pedantic
 SAN    ?= -fsanitize=address,undefined -fno-sanitize-recover=all
 
-.PHONY: test conformance fuzz clean
+.PHONY: test example conformance fuzz clean
 
 # Unit tests and out-of-memory tests.
 test: build/test build/test_oom
 	./build/test
 	./build/test_oom
+
+# A tour of the API, see example/example.c.
+example: build/example
 
 # Standard conformance. Needs https://github.com/nst/JSONTestSuite:
 #     make conformance SUITE=/path/to/JSONTestSuite/test_parsing
@@ -27,6 +30,10 @@ SEED ?= 1
 fuzz: build/fuzz
 	@test -n "$(CORPUS)" || { echo "usage: make fuzz CORPUS=<dir>"; exit 2; }
 	./build/fuzz $(ITER) $(SEED) $(CORPUS)/*
+
+build/example: hijson.c hijson.h example/example.c
+	@mkdir -p build
+	$(CC) $(CFLAGS) -I. hijson.c example/example.c -o $@
 
 build/test: hijson.c hijson.h tests/test.c
 	@mkdir -p build
