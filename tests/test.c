@@ -523,6 +523,98 @@ static void test_whitespace(void)
     free(buf);
 }
 
+/* Strings of every length around the point where the writer changes the
+ * way it copies, plain and with one byte to escape at every position. */
+static void test_string_lengths(void)
+{
+    static const char *const odd[] = {"\"", "\\", "\n", "\x01", "\xc3\xa9", "\xe4\xb8\xad"};
+    json_writer *w = json_writer_new(0);
+    char in[128];
+    size_t n, pos, k, len;
+    int bad = 0;
+
+    for (n = 0; n <= 70; n++) {
+        for (pos = 0; pos <= n; pos++) {
+            for (k = 0; k <= sizeof(odd) / sizeof(odd[0]); k++) {
+                const char *text;
+                json_val *root;
+
+                /* n letters, with odd[k] inserted at `pos`, or nothing for the last k */
+                memset(in, 'a', n);
+                len = n;
+                if (k < sizeof(odd) / sizeof(odd[0])) {
+                    size_t m = strlen(odd[k]);
+                    memmove(in + pos + m, in + pos, n - pos);
+                    memcpy(in + pos, odd[k], m);
+                    len = n + m;
+                } else if (pos > 0) {
+                    continue;
+                }
+
+                json_writer_reset(w);
+                json_begin_obj(w);
+                json_put_keyn(w, in, len);
+                json_put_strn(w, in, len);
+                json_end_obj(w);
+                text = json_writer_data(w, NULL);
+                root = text ? json_parse(text, strlen(text), 0, NULL) : NULL;
+                if (root == NULL || json_get_len(json_obj_val(root, 0)) != len ||
+                    memcmp(json_get_str(json_obj_val(root, 0)), in, len) != 0 ||
+                    strlen(json_obj_key(root, 0)) != len ||
+                    memcmp(json_obj_key(root, 0), in, len) != 0)
+                    bad++;
+                json_free(root);
+            }
+        }
+    }
+    CHECK(bad == 0);
+    json_writer_free(w);
+}
+
+/* Containers of every size around the sizes of the blocks that hold them,
+ * and one that is far larger than any block before it. */
+static void test_container_sizes(void)
+{
+    json_writer *w = json_writer_new(0);
+    json_val *root;
+    const json_val *v, *item;
+    size_t i, j, total = 0, sum = 0, want = 0;
+    const char *text;
+    size_t len;
+
+    json_begin_arr(w);
+    for (i = 0; i <= 300; i++) {
+        size_t n = i == 150 ? 200000 : i;     /* one huge array in the middle */
+
+        json_begin_arr(w);
+        for (j = 0; j < n; j++) {
+            json_put_uint(w, j);
+            want += j;
+        }
+        json_end_arr(w);
+        json_begin_obj(w);
+        json_add_uint(w, "n", n);
+        json_add_str(w, "s", "x");
+        json_end_obj(w);
+    }
+    json_end_arr(w);
+    text = json_writer_data(w, &len);
+    root = json_parse(text, len, 0, NULL);
+    CHECK(root != NULL && json_arr_size(root) == 602);
+    json_arr_foreach(root, i, v) {
+        if (json_is_arr(v)) {
+            total += json_arr_size(v);
+            json_arr_foreach(v, j, item)
+                sum += json_get_uint(item);
+        } else {
+            CHECK(json_get_uint(json_obj_get(v, "n")) == json_arr_size(json_arr_get(root, i - 1)));
+        }
+    }
+    CHECK(total == 200000 + 300 * 301 / 2 - 150 && sum == want);
+    json_free(root);
+    json_writer_free(w);
+}
+
 /* Only the root frees anything. */
 static void test_free(void)
 {
@@ -1515,6 +1607,8 @@ int main(void)
     test_null_safety();
     test_type_mismatch();
     test_whitespace();
+    test_string_lengths();
+    test_container_sizes();
     test_free();
     test_errors();
     test_depth();

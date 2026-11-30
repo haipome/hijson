@@ -108,7 +108,6 @@ struct json_val {
         double          d;
         const char     *str;
         const json_val *kids;
-        size_t          ofs;    /* index of the first child, while parsing */
     } u;
 };
 

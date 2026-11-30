@@ -18,22 +18,44 @@
 #define JSON_FREE    free
 #endif
 
+/* Keeps a rarely used path out of the function that calls it, so that the
+ * common path stays short. Without it the code is the same, only slower. */
+#if defined(__GNUC__)
+#define JSON_NOINLINE __attribute__((noinline))
+#else
+#define JSON_NOINLINE
+#endif
+
 /* ------------------------------------------------------------------------
  * Values
  *
  * struct json_val and its tag are described in hijson.h.
  * --------------------------------------------------------------------- */
 
-/* What json_parse() returns is the `root` member of one of these. */
+/* The children of all containers live in a list of blocks. A block never
+ * moves, so a container can point at its children as soon as it is closed. */
+typedef struct json_block {
+    struct json_block *next;
+    size_t             cap;
+    json_val           vals[];
+} json_block;
+
+/*
+ * What json_parse() returns is the `root` member of one of these. A text
+ * that belongs to the library follows the structure in the same allocation.
+ */
 typedef struct json_doc {
-    json_val  root;     /* must stay first, json_free() casts it back */
-    json_val *vals;     /* the children of every container */
-    char     *text;     /* owned text the strings point into, or NULL */
+    json_val    root;       /* must stay first, json_free() casts it back */
+    json_block *blocks;
 } json_doc;
 
-static json_type type_of(const json_val *v)
+static void free_blocks(json_block *b)
 {
-    return (json_type)(v->tag & JSON_TAG_TYPE);
+    while (b != NULL) {
+        json_block *next = b->next;
+        JSON_FREE(b);
+        b = next;
+    }
 }
 
 static unsigned kind_of(const json_val *v)
@@ -170,9 +192,8 @@ static int utf8_encode(char *d, uint32_t cp)
  * it, and bounds the few places that look several bytes ahead.
  *
  * Finished values are pushed on a stack. When a container closes, its
- * children are moved from the stack to the arena, where they stay together.
- * Both arrays may be reallocated while parsing, so a container refers to
- * its children by index until the end, see doc_new().
+ * children are moved from the stack to a block, where they stay together
+ * for good.
  * --------------------------------------------------------------------- */
 
 typedef struct parser {
@@ -185,11 +206,12 @@ typedef struct parser {
     int         depth;
     char       *term;       /* where the NUL of the last raw number belongs */
     json_val   *stack;
+    json_val   *stack_first;    /* where the stack started, not to be freed */
     size_t      stack_len;
     size_t      stack_cap;
-    json_val   *arena;
-    size_t      arena_len;
-    size_t      arena_cap;
+    json_block *block;      /* the block being filled, head of the list */
+    size_t      block_len;  /* values used in it */
+    size_t      block_cap;  /* size of the last block of regular size */
     int         code;
     const char *msg;
 } parser;
@@ -252,30 +274,61 @@ static inline void skip_ws(parser *ps)
         skip_ws_slow(ps);
 }
 
-static bool reserve(parser *ps, json_val **vals, size_t *cap, size_t need)
+/* The stack starts in a buffer of doc_parse() and moves to the heap when
+ * that is full. */
+static bool grow_stack(parser *ps)
 {
-    size_t n = *cap ? *cap : 32;
-    json_val *p;
+    size_t cap = ps->stack_cap * 2;
+    json_val *p = JSON_MALLOC(cap * sizeof(json_val));
 
-    if (need <= *cap)
-        return true;
-    while (n < need)
-        n *= 2;
-    p = JSON_REALLOC(*vals, n * sizeof(json_val));
     if (p == NULL)
         return fail(ps, JSON_ERR_NOMEM, "out of memory");
-    *vals = p;
-    *cap = n;
+    memcpy(p, ps->stack, ps->stack_len * sizeof(json_val));
+    if (ps->stack != ps->stack_first)
+        JSON_FREE(ps->stack);
+    ps->stack = p;
+    ps->stack_cap = cap;
     return true;
 }
 
 static inline bool push(parser *ps, const json_val *v)
 {
-    if (ps->stack_len == ps->stack_cap &&
-        !reserve(ps, &ps->stack, &ps->stack_cap, ps->stack_len + 1))
+    if (ps->stack_len == ps->stack_cap && !grow_stack(ps))
         return false;
     ps->stack[ps->stack_len++] = *v;
     return true;
+}
+
+/*
+ * Room for `n` values that stay together. Each new block is twice as large
+ * as the last one. A container too large even for that gets a block of its
+ * own size, which does not count in the doubling.
+ */
+static json_val *alloc_vals(parser *ps, size_t n)
+{
+    json_block *b = ps->block;
+    json_val *vals;
+
+    if (b == NULL || b->cap - ps->block_len < n) {
+        size_t cap = ps->block_cap ? ps->block_cap * 2 : 64;
+
+        if (n > cap)
+            cap = n;
+        else
+            ps->block_cap = cap;
+        b = JSON_MALLOC(sizeof(*b) + cap * sizeof(json_val));
+        if (b == NULL) {
+            fail(ps, JSON_ERR_NOMEM, "out of memory");
+            return NULL;
+        }
+        b->next = ps->block;
+        b->cap = cap;
+        ps->block = b;
+        ps->block_len = 0;
+    }
+    vals = b->vals + ps->block_len;
+    ps->block_len += n;
+    return vals;
 }
 
 /* A raw number is terminated by overwriting the byte that follows it, which
@@ -375,23 +428,17 @@ static char *parse_escape(parser *ps, char *p, char **dst)
     return p + 2;
 }
 
-static bool parse_string(parser *ps, json_val *out)
+/* The general case: `p` is at the first byte that is not plain. */
+JSON_NOINLINE
+static bool parse_string_slow(parser *ps, char *start, char *p, json_val *out)
 {
-    char *start = ps->cur + 1;      /* skip the opening quote */
-    char *p = start;
-    char *d = NULL;                 /* write position, set by the first escape */
+    char *d = NULL;     /* write position, set by the first escape */
 
     for (;;) {
-        char *run = p;
+        char *run;
         unsigned char c;
         int n;
 
-        while (!special[(unsigned char)*p])
-            p++;
-        if (d != NULL) {
-            memmove(d, run, (size_t)(p - run));
-            d += p - run;
-        }
         if (p == ps->end)
             return fail_at(ps, p, JSON_ERR_SYNTAX, "unterminated string");
 
@@ -416,12 +463,37 @@ static bool parse_string(parser *ps, json_val *out)
             }
             p += n;
         }
+
+        run = p;
+        while (!special[(unsigned char)*p])
+            p++;
+        if (d != NULL) {
+            memmove(d, run, (size_t)(p - run));
+            d += p - run;
+        }
     }
 
     if (d == NULL)
         d = p;
     *d = '\0';      /* overwrites the closing quote or something before it */
     out->tag = make_tag(JSON_TYPE_STR, (size_t)(d - start));
+    out->u.str = start;
+    ps->cur = p + 1;
+    return true;
+}
+
+static bool parse_string(parser *ps, json_val *out)
+{
+    char *start = ps->cur + 1;      /* skip the opening quote */
+    char *p = start;
+
+    /* Most strings are plain ASCII up to the closing quote. */
+    while (!special[(unsigned char)*p])
+        p++;
+    if (*p != '"')
+        return parse_string_slow(ps, start, p, out);
+    *p = '\0';
+    out->tag = make_tag(JSON_TYPE_STR, (size_t)(p - start));
     out->u.str = start;
     ps->cur = p + 1;
     return true;
@@ -450,31 +522,43 @@ static bool parse_real_slow(parser *ps, const char *s, size_t n, double *out)
     return true;
 }
 
+/* Accumulate the digits of the number text [s, end) into `mant`, watching
+ * for overflow. Returns false if they do not fit in 64 bits. */
+static bool digits_fit(const char *s, const char *end, uint64_t *mant)
+{
+    uint64_t m = 0;
+
+    for (; s < end; s++) {
+        unsigned digit = (unsigned)(*s - '0');
+        if (*s == '.')
+            continue;
+        if (m > (UINT64_MAX - digit) / 10)
+            return false;
+        m = m * 10 + digit;
+    }
+    *mant = m;
+    return true;
+}
+
 static bool parse_number(parser *ps, json_val *out)
 {
     char *start = ps->cur;
     char *p = start;
+    char *digits;           /* the first digit */
+    char *frac = NULL;      /* the first digit after the point */
     bool neg = false;
     bool integer = true;
-    bool exact = true;      /* `mant` holds every digit seen so far */
+    bool exact = true;      /* `mant` holds every digit of the number */
     uint64_t mant = 0;
+    size_t ndigits;
     int scale = 0;          /* the number is mant * 10^scale */
     double d;
-
-#define ADD_DIGIT(c)                                                        \
-    do {                                                                    \
-        unsigned digit_ = (unsigned)((c) - '0');                            \
-        if (mant < UINT64_MAX / 10 ||                                       \
-            (mant == UINT64_MAX / 10 && digit_ <= UINT64_MAX % 10))         \
-            mant = mant * 10 + digit_;                                      \
-        else                                                                \
-            exact = false;                                                  \
-    } while (0)
 
     if (*p == '-') {
         neg = true;
         p++;
     }
+    digits = p;
     if (!is_digit(*p))
         return fail_at(ps, p, JSON_ERR_SYNTAX, "invalid number");
     if (*p == '0') {
@@ -483,18 +567,23 @@ static bool parse_number(parser *ps, json_val *out)
             return fail_at(ps, p, JSON_ERR_SYNTAX, "leading zero in number");
     } else {
         for (; is_digit(*p); p++)
-            ADD_DIGIT(*p);
+            mant = mant * 10 + (unsigned)(*p - '0');
     }
+    ndigits = (size_t)(p - digits);
     if (*p == '.') {
         integer = false;
-        p++;
+        frac = ++p;
         if (!is_digit(*p))
             return fail_at(ps, p, JSON_ERR_SYNTAX, "invalid number");
-        for (; is_digit(*p); p++) {
-            ADD_DIGIT(*p);
-            scale--;
-        }
+        for (; is_digit(*p); p++)
+            mant = mant * 10 + (unsigned)(*p - '0');
+        ndigits += (size_t)(p - frac);
+        scale = p - frac < 100000 ? -(int)(p - frac) : -100000;
     }
+    /* Nineteen digits always fit in 64 bits, so the loops above did not
+     * check. With more digits, go over them again. */
+    if (ndigits > 19)
+        exact = digits_fit(digits, p, &mant);
     if (*p == 'e' || *p == 'E') {
         bool exp_neg = false;
         int exp = 0;
@@ -511,7 +600,6 @@ static bool parse_number(parser *ps, json_val *out)
         }
         scale += exp_neg ? -exp : exp;
     }
-#undef ADD_DIGIT
 
     ps->cur = p;
 
@@ -557,18 +645,20 @@ static bool parse_number(parser *ps, json_val *out)
     return true;
 }
 
-/* Move the children pushed since `base` to the arena and build the container. */
+/* Move the children pushed since `base` to a block and build the container. */
 static bool close_container(parser *ps, size_t base, json_type type, json_val *out)
 {
     size_t n = ps->stack_len - base;
+    json_val *kids = NULL;
 
-    if (!reserve(ps, &ps->arena, &ps->arena_cap, ps->arena_len + n))
-        return false;
-    if (n > 0)
-        memcpy(ps->arena + ps->arena_len, ps->stack + base, n * sizeof(json_val));
+    if (n > 0) {
+        kids = alloc_vals(ps, n);
+        if (kids == NULL)
+            return false;
+        memcpy(kids, ps->stack + base, n * sizeof(json_val));
+    }
     out->tag = make_tag(type, type == JSON_TYPE_OBJ ? n / 2 : n);
-    out->u.ofs = ps->arena_len;
-    ps->arena_len += n;
+    out->u.kids = kids;
     ps->stack_len = base;
     ps->depth--;
     return true;
@@ -666,36 +756,6 @@ static bool parse_value(parser *ps, json_val *out)
     }
 }
 
-/* Build the document once the whole text has been parsed. */
-static json_doc *doc_new(parser *ps, const json_val *root, char *text, bool own)
-{
-    json_doc *doc = JSON_MALLOC(sizeof(*doc));
-    json_val *v;
-    size_t i;
-
-    if (doc == NULL) {
-        fail(ps, JSON_ERR_NOMEM, "out of memory");
-        return NULL;
-    }
-    doc->root = *root;
-    doc->root.tag |= JSON_TAG_ROOT;
-    doc->vals = ps->arena;
-    doc->text = own ? text : NULL;
-
-    /* A raw number at the top level is followed by whitespace, where its
-     * NUL goes now, or by the NUL that ends the text. */
-    if (ps->term != NULL && ps->term < ps->end)
-        *ps->term = '\0';
-
-    /* The arena no longer moves: turn child indexes into pointers. */
-    for (i = 0; i <= ps->arena_len; i++) {
-        v = i < ps->arena_len ? &ps->arena[i] : &doc->root;
-        if (type_of(v) == JSON_TYPE_ARR || type_of(v) == JSON_TYPE_OBJ)
-            v->u.kids = ps->arena + v->u.ofs;
-    }
-    return doc;
-}
-
 static void set_err(json_err *err, int code, const char *msg, size_t pos, size_t line,
                     size_t col)
 {
@@ -709,71 +769,88 @@ static void set_err(json_err *err, int code, const char *msg, size_t pos, size_t
 }
 
 /*
- * Parse `len` bytes at `text`, modifying them. text[len] must be NUL. If
- * `own` is set the text was allocated with JSON_MALLOC, and is freed here
- * on failure or by json_free() later.
+ * Parse `len` bytes at `text`, modifying them, into `doc`. text[len] must
+ * be NUL. `doc` was allocated by the caller and is freed here on failure.
  */
-static json_val *doc_parse(char *text, size_t len, uint32_t flags, json_err *err, bool own)
+static json_val *doc_parse(json_doc *doc, char *text, size_t len, uint32_t flags, json_err *err)
 {
     parser ps;
-    json_val root;
-    json_doc *doc = NULL;
+    json_val first[64];     /* enough for most texts, and not on the heap */
+    bool ok;
 
     memset(&ps, 0, sizeof(ps));
+    ps.stack = ps.stack_first = first;
+    ps.stack_cap = sizeof(first) / sizeof(first[0]);
     ps.cur = ps.begin = ps.line_start = text;
     ps.end = text + len;
     ps.line = 1;
     ps.flags = flags;
 
     skip_ws(&ps);
-    if (parse_value(&ps, &root)) {
+    ok = parse_value(&ps, &doc->root);
+    if (ok) {
         skip_ws(&ps);
-        if (ps.cur == ps.end)
-            doc = doc_new(&ps, &root, text, own);
-        else
-            fail(&ps, JSON_ERR_SYNTAX, "unexpected content after the value");
+        if (ps.cur != ps.end)
+            ok = fail(&ps, JSON_ERR_SYNTAX, "unexpected content after the value");
     }
 
-    JSON_FREE(ps.stack);
-    if (doc == NULL) {
+    if (ps.stack != first)
+        JSON_FREE(ps.stack);
+    if (!ok) {
         set_err(err, ps.code, ps.msg, (size_t)(ps.cur - ps.begin), ps.line,
                 (size_t)(ps.cur - ps.line_start) + 1);
-        JSON_FREE(ps.arena);
-        if (own)
-            JSON_FREE(text);
+        free_blocks(ps.block);
+        JSON_FREE(doc);
         return NULL;
     }
+
+    /* A raw number at the top level is followed by whitespace, where its
+     * NUL goes now, or by the NUL that ends the text. */
+    if (ps.term != NULL && ps.term < ps.end)
+        *ps.term = '\0';
+    doc->root.tag |= JSON_TAG_ROOT;
+    doc->blocks = ps.block;
     set_err(err, JSON_OK, "ok", 0, 0, 0);
     return &doc->root;
 }
 
 json_val *json_parse(const char *data, size_t len, uint32_t flags, json_err *err)
 {
-    char *text = JSON_MALLOC(len + 1);
+    json_doc *doc = JSON_MALLOC(sizeof(*doc) + len + 1);
+    char *text;
 
-    if (text == NULL) {
+    if (doc == NULL) {
         set_err(err, JSON_ERR_NOMEM, "out of memory", 0, 0, 0);
         return NULL;
     }
+    text = (char *)(doc + 1);
     if (len > 0)
         memcpy(text, data, len);
     text[len] = '\0';
-    return doc_parse(text, len, flags, err, true);
+    return doc_parse(doc, text, len, flags, err);
 }
 
 json_val *json_parse_inplace(char *data, size_t len, uint32_t flags, json_err *err)
 {
+    json_doc *doc;
+
     if (data == NULL || data[len] != '\0') {
         set_err(err, JSON_ERR_USAGE, "the buffer must end with a NUL at data[len]", 0, 0, 0);
         return NULL;
     }
-    return doc_parse(data, len, flags, err, false);
+    doc = JSON_MALLOC(sizeof(*doc));
+    if (doc == NULL) {
+        set_err(err, JSON_ERR_NOMEM, "out of memory", 0, 0, 0);
+        return NULL;
+    }
+    return doc_parse(doc, data, len, flags, err);
 }
 
 json_val *json_parse_file(const char *path, uint32_t flags, json_err *err)
 {
     FILE *fp = path != NULL ? fopen(path, "rb") : NULL;
-    char *text = NULL;
+    json_doc *doc = NULL;   /* the text is read to just after it */
+    char *text;
     size_t len = 0;
     size_t cap = 0;
     size_t n;
@@ -784,16 +861,17 @@ json_val *json_parse_file(const char *path, uint32_t flags, json_err *err)
     }
     do {
         if (cap - len < 2) {    /* always keep room for the NUL */
-            char *p;
+            json_doc *p;
 
             cap = cap ? cap * 2 : 4096;
-            p = JSON_REALLOC(text, cap);
+            p = JSON_REALLOC(doc, sizeof(*doc) + cap);
             if (p == NULL) {
                 set_err(err, JSON_ERR_NOMEM, "out of memory", 0, 0, 0);
                 goto fail;
             }
-            text = p;
+            doc = p;
         }
+        text = (char *)(doc + 1);
         n = fread(text + len, 1, cap - len - 1, fp);
         len += n;
     } while (n > 0);
@@ -802,11 +880,12 @@ json_val *json_parse_file(const char *path, uint32_t flags, json_err *err)
         goto fail;
     }
     fclose(fp);
+    text = (char *)(doc + 1);
     text[len] = '\0';
-    return doc_parse(text, len, flags, err, true);
+    return doc_parse(doc, text, len, flags, err);
 
 fail:
-    JSON_FREE(text);
+    JSON_FREE(doc);
     fclose(fp);
     return NULL;
 }
@@ -816,8 +895,7 @@ void json_free(json_val *root)
     json_doc *doc = (json_doc *)root;
 
     if (root != NULL && (root->tag & JSON_TAG_ROOT)) {
-        JSON_FREE(doc->vals);
-        JSON_FREE(doc->text);
+        free_blocks(doc->blocks);
         JSON_FREE(doc);
     }
 }
@@ -999,11 +1077,15 @@ static void w_escape_unicode(json_writer *w, uint32_t cp)
     w_append(w, tmp, (size_t)n * 6);
 }
 
-/* Write `n` bytes at `s` as a quoted, escaped string. */
-static void w_string(json_writer *w, const char *s, size_t n)
+/*
+ * Write the string at `s` whose first `plain` bytes need no escaping, and
+ * whose next byte does.
+ */
+JSON_NOINLINE
+static void w_string_slow(json_writer *w, const char *s, size_t n, size_t plain)
 {
     const char *end = s + n;
-    const char *p = s;
+    const char *p = s + plain;
     const char *run = s;    /* start of the bytes that can be copied as they are */
 
     w_putc(w, '"');
@@ -1049,6 +1131,35 @@ static void w_string(json_writer *w, const char *s, size_t n)
     }
     w_append(w, run, (size_t)(p - run));
     w_putc(w, '"');
+}
+
+/* Write `n` bytes at `s` as a quoted, escaped string. */
+static void w_string(json_writer *w, const char *s, size_t n)
+{
+    size_t i = 0;
+    char *d;
+
+    /* Whatever the string holds, it takes at least this much room. */
+    if (!w_reserve(w, n + 2))
+        return;
+    d = w->buf + w->len + 1;
+    if (n < 32) {
+        /* short: copy while checking, without a call to memcpy() */
+        for (; i < n && !special[(unsigned char)s[i]]; i++)
+            d[i] = s[i];
+    } else {
+        while (i < n && !special[(unsigned char)s[i]])
+            i++;
+        if (i == n)
+            memcpy(d, s, n);
+    }
+    if (i < n) {
+        w_string_slow(w, s, n, i);      /* starts again, nothing is kept */
+        return;
+    }
+    d[-1] = '"';
+    d[n] = '"';
+    w->len += n + 2;
 }
 
 static void w_integer(json_writer *w, uint64_t n, bool neg)
