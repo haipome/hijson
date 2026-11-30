@@ -466,6 +466,61 @@ static void test_type_mismatch(void)
     json_free(doc);
 }
 
+/* Runs of spaces of every length, in exact-size buffers so that reading
+ * past the end would be caught. */
+static void test_whitespace(void)
+{
+    char *buf = malloc(256);
+    json_err err;
+    json_val *root;
+    size_t n, len;
+
+    for (n = 0; n <= 40; n++) {
+        /* <n spaces>[<n spaces>1<n spaces>,<n spaces>2<n spaces>]<n spaces> */
+        char *p = buf;
+        const char *tokens = "[1,2]";
+        size_t i;
+
+        memset(p, ' ', n);
+        p += n;
+        for (i = 0; tokens[i] != '\0'; i++) {
+            *p++ = tokens[i];
+            memset(p, ' ', n);
+            p += n;
+        }
+        len = (size_t)(p - buf);
+
+        p = malloc(len ? len : 1);
+        memcpy(p, buf, len);
+        root = json_parse_insitu(p, len, 0, &err);
+        CHECK(root != NULL && json_arr_size(root) == 2);
+        CHECK(json_get_int(json_arr_get(root, 0)) == 1 && json_get_int(json_arr_get(root, 1)) == 2);
+        json_free(root);
+        free(p);
+
+        /* the same with nothing but spaces: must fail at the very end */
+        p = malloc(n ? n : 1);
+        memset(p, ' ', n);
+        root = json_parse_insitu(p, n, 0, &err);
+        CHECK(root == NULL && err.pos == n && err.line == 1 && err.col == n + 1);
+        free(p);
+    }
+
+    /* every kind of whitespace, and the position after long indentation */
+    root = parse("\r\n\t [\n\t\t1 ,\r\n                  2\t]\n\n");
+    CHECK(json_arr_size(root) == 2);
+    json_free(root);
+
+    strcpy(buf, "{\n                \"a\": 1,\n                         ?\n}");
+    root = json_parse(buf, strlen(buf), 0, &err);
+    CHECK(root == NULL && err.line == 3 && err.col == 26 && buf[err.pos] == '?');
+
+    EXPECT_FAIL("[1,\x0b" "2]", JSON_ERR_SYNTAX);      /* vertical tab is not whitespace */
+    EXPECT_FAIL("[1,\x0c" "2]", JSON_ERR_SYNTAX);      /* nor is form feed */
+    EXPECT_FAIL("[1,\xc2\xa0" "2]", JSON_ERR_SYNTAX);  /* nor a no-break space */
+    free(buf);
+}
+
 /* Only the root frees anything. */
 static void test_free(void)
 {
@@ -1334,6 +1389,7 @@ int main(void)
     test_containers();
     test_null_safety();
     test_type_mismatch();
+    test_whitespace();
     test_free();
     test_errors();
     test_depth();

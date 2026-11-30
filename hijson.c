@@ -241,19 +241,35 @@ static char peek(const parser *ps)
     return ps->cur < ps->end ? *ps->cur : '\0';
 }
 
-static void skip_ws(parser *ps)
+static void skip_ws_slow(parser *ps)
 {
     char *p = ps->cur;
+    char *end = ps->end;
 
-    for (; p < ps->end; p++) {
-        if (*p == '\n') {
+    for (;;) {
+        while (end - p >= 8 && memcmp(p, "        ", 8) == 0)
+            p += 8;     /* indentation */
+        while (p < end && *p == ' ')
+            p++;
+        if (p == end) {
+            break;
+        } else if (*p == '\n') {
             ps->line++;
-            ps->line_start = p + 1;
-        } else if (*p != ' ' && *p != '\t' && *p != '\r') {
+            ps->line_start = ++p;
+        } else if (*p == '\t' || *p == '\r') {
+            p++;
+        } else {
             break;
         }
     }
     ps->cur = p;
+}
+
+/* Skip whitespace. Most calls find none, and those are kept short. */
+static inline void skip_ws(parser *ps)
+{
+    if (ps->cur < ps->end && (unsigned char)*ps->cur <= ' ')
+        skip_ws_slow(ps);
 }
 
 static bool reserve(parser *ps, json_val **vals, size_t *cap, size_t need)
@@ -273,9 +289,10 @@ static bool reserve(parser *ps, json_val **vals, size_t *cap, size_t need)
     return true;
 }
 
-static bool push(parser *ps, const json_val *v)
+static inline bool push(parser *ps, const json_val *v)
 {
-    if (!reserve(ps, &ps->stack, &ps->stack_cap, ps->stack_len + 1))
+    if (ps->stack_len == ps->stack_cap &&
+        !reserve(ps, &ps->stack, &ps->stack_cap, ps->stack_len + 1))
         return false;
     ps->stack[ps->stack_len++] = *v;
     return true;
@@ -1009,15 +1026,15 @@ static bool w_fail(json_writer *w, int code)
     return false;
 }
 
-/* Make room for `n` more bytes and a NUL. */
-static bool w_reserve(json_writer *w, size_t n)
+/*
+ * The three functions after w_grow() run for every token that is written,
+ * so they are inline and only call out when the buffer has to grow.
+ */
+static bool w_grow(json_writer *w, size_t need)
 {
-    size_t need = w->len + n + 1;
     size_t cap = w->cap ? w->cap : 256;
     char *p;
 
-    if (need <= w->cap)
-        return true;
     while (cap < need)
         cap *= 2;
     p = JSON_REALLOC(w->buf, cap);
@@ -1028,7 +1045,15 @@ static bool w_reserve(json_writer *w, size_t n)
     return true;
 }
 
-static void w_append(json_writer *w, const char *s, size_t n)
+/* Make room for `n` more bytes and a NUL. */
+static inline bool w_reserve(json_writer *w, size_t n)
+{
+    size_t need = w->len + n + 1;
+
+    return need <= w->cap || w_grow(w, need);
+}
+
+static inline void w_append(json_writer *w, const char *s, size_t n)
 {
     if (w_reserve(w, n)) {
         memcpy(w->buf + w->len, s, n);
@@ -1036,7 +1061,7 @@ static void w_append(json_writer *w, const char *s, size_t n)
     }
 }
 
-static void w_putc(json_writer *w, char c)
+static inline void w_putc(json_writer *w, char c)
 {
     if (w_reserve(w, 1))
         w->buf[w->len++] = c;

@@ -4,7 +4,7 @@ A small JSON library for C: one header and one source file, about 1,800 lines to
 
 Reading parses a text into an immutable tree of values and returns its root. Every value and every string belongs to the root and is released by a single `json_free()`. Writing goes through a `json_writer` that emits text directly, without building a tree first.
 
-The API is in the style of jansson, with every name starting with `json_`. Parsing is 3 to 10 times faster than jansson, mostly because a whole tree costs a few allocations instead of one per value. hijson does not try to be the fastest library: yyjson parses 3 to 6 times faster still, and is more than ten times the size.
+The API is in the style of jansson, with every name starting with `json_`. Parsing is 3 to 15 times faster than jansson, mostly because a whole tree costs a few allocations instead of one per value. hijson does not try to be the fastest library: yyjson parses 2 to 6 times faster still, and is more than ten times the size.
 
 The parser is strict. It accepts RFC 8259 JSON in UTF-8 and nothing else.
 
@@ -162,12 +162,14 @@ Throughput in MB/s, as parse / write. Parsing includes freeing the result; writi
 
 | File | hijson | jansson 2.14 | jansson master | yyjson |
 |------|--------|--------------|----------------|--------|
-| twitter.json (mostly strings) | 885 / 733 | 88 / 223 | 87 / 232 | 3187 / 4571 |
-| citm_catalog.json (mostly structure) | 1068 / 536 | 121 / 116 | 121 / 119 | 3169 / 3034 |
-| a list of 60,000 trades with short decimals | 421 / 273 | 42 / 76 | 36 / 142 | 1077 / 916 |
-| canada.json (coordinates of 15 to 17 digits) | 180 / 84 | 56 / 57 | 43 / 137 | 1108 / 1035 |
+| twitter.json (mostly strings) | 1038 / 1040 | 85 / 228 | 88 / 251 | 3272 / 4322 |
+| citm_catalog.json (mostly structure) | 1510 / 829 | 115 / 115 | 119 / 116 | 3221 / 3008 |
+| a list of 60,000 trades with short decimals | 576 / 351 | 38 / 77 | 38 / 146 | 1100 / 937 |
+| canada.json (coordinates of 15 to 17 digits) | 196 / 84 | 56 / 58 | 47 / 139 | 1112 / 1003 |
 
 Measured in December 2026 with gcc 13 at `-O2` on one virtual machine (Xeon, 2.3 GHz), taking the best run of each; results moved by about 15% between runs. The benchmark program is not part of this repository.
+
+For a small message the cost per call matters more than the throughput. On the same machine a request of 240 bytes is parsed in about 0.4 microseconds, and a reply of 250 bytes is written in about 0.3. jansson 2.14 takes 3.7 and 2.6.
 
 The one case where hijson is behind jansson is writing canada.json against jansson master, which has a dedicated algorithm for printing doubles. hijson prints a double that needs 16 or 17 significant digits with `snprintf()`. This is left as it is on purpose: a number that needs that much precision is usually sent as a string.
 
@@ -188,7 +190,7 @@ make conformance SUITE=<dir>            # JSONTestSuite, <dir> is its test_parsi
 make fuzz CORPUS=<dir> ITER=1000000     # mutation fuzzing from the JSON files in <dir>
 ```
 
-- The unit tests cover every function, 421 checks in all.
+- The unit tests cover every function, 549 checks in all.
 - The out-of-memory tests fail each allocation of the parser and of the writer in turn, and check that the error is reported and nothing leaks.
 - Of [JSONTestSuite](https://github.com/nst/JSONTestSuite), all 95 files that must be accepted are accepted and all 188 that must be rejected are rejected.
 - `tests/fuzz.c` checks that the three ways to parse agree, and that whatever was parsed can be written and parses back to the same text. It works with libFuzzer, and has a mutator of its own for when libFuzzer is not available.
