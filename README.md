@@ -165,12 +165,12 @@ Throughput in MB/s, as parse / write. Parsing includes freeing the result; writi
 
 | File | hijson | jansson 2.14 | jansson master | yyjson |
 |------|--------|--------------|----------------|--------|
-| twitter.json (mostly strings) | 899 / 606 | 85 / 228 | 91 / 248 | 3337 / 4372 |
-| citm_catalog.json (mostly structure) | 1111 / 386 | 117 / 116 | 113 / 117 | 3205 / 2846 |
-| a list of 60,000 trades with short decimals | 400 / 232 | 46 / 79 | 39 / 142 | 1092 / 922 |
-| canada.json (coordinates of 15 to 17 digits) | 183 / 84 | 59 / 58 | 45 / 143 | 1116 / 1003 |
+| twitter.json (mostly strings) | 885 / 733 | 88 / 223 | 87 / 232 | 3187 / 4571 |
+| citm_catalog.json (mostly structure) | 1068 / 536 | 121 / 116 | 121 / 119 | 3169 / 3034 |
+| a list of 60,000 trades with short decimals | 421 / 273 | 42 / 76 | 36 / 142 | 1077 / 916 |
+| canada.json (coordinates of 15 to 17 digits) | 180 / 84 | 56 / 57 | 43 / 137 | 1108 / 1035 |
 
-Measured in November 2026 with gcc 13 at `-O2` on one virtual machine (Xeon, 2.3 GHz), taking the best run of each; results moved by about 15% between runs. The benchmark program is not part of this repository.
+Measured in December 2026 with gcc 13 at `-O2` on one virtual machine (Xeon, 2.3 GHz), taking the best run of each; results moved by about 15% between runs. The benchmark program is not part of this repository.
 
 The one case where hijson is behind jansson is writing canada.json against jansson master, which has a dedicated algorithm for printing doubles. hijson prints a double that needs 16 or 17 significant digits with `snprintf()`. This is left as it is on purpose: a number that needs that much precision is usually sent as a string.
 

@@ -1036,6 +1036,12 @@ static void w_append(json_writer *w, const char *s, size_t n)
     }
 }
 
+static void w_putc(json_writer *w, char c)
+{
+    if (w_reserve(w, 1))
+        w->buf[w->len++] = c;
+}
+
 /* In pretty mode, start a new line indented for `depth`. */
 static void w_newline(json_writer *w, int depth)
 {
@@ -1068,7 +1074,7 @@ static bool w_begin_value(json_writer *w)
             return w_fail(w, JSON_ERR_USAGE);
     } else {
         if (*st & ST_ITEMS)
-            w_append(w, ",", 1);
+            w_putc(w, ',');
         w_newline(w, w->depth);
     }
     *st |= ST_ITEMS;
@@ -1083,7 +1089,7 @@ static void w_open(json_writer *w, char bracket, uint8_t state)
         w_fail(w, JSON_ERR_DEPTH);
         return;
     }
-    w_append(w, &bracket, 1);
+    w_putc(w, bracket);
     w->state[++w->depth] = state;
 }
 
@@ -1101,7 +1107,7 @@ static void w_close(json_writer *w, char bracket, uint8_t type)
     w->depth--;
     if (st & ST_ITEMS)
         w_newline(w, w->depth);
-    w_append(w, &bracket, 1);
+    w_putc(w, bracket);
 }
 
 static void w_escape_unicode(json_writer *w, uint32_t cp)
@@ -1136,7 +1142,7 @@ static void w_string(json_writer *w, const char *s, size_t n)
     const char *p = s;
     const char *run = s;    /* start of the bytes that can be copied as they are */
 
-    w_append(w, "\"", 1);
+    w_putc(w, '"');
     for (;;) {
         unsigned char c;
         uint32_t cp;
@@ -1178,7 +1184,7 @@ static void w_string(json_writer *w, const char *s, size_t n)
         run = p;
     }
     w_append(w, run, (size_t)(p - run));
-    w_append(w, "\"", 1);
+    w_putc(w, '"');
 }
 
 static void w_integer(json_writer *w, uint64_t n, bool neg)
@@ -1259,13 +1265,13 @@ void json_put_keyn(json_writer *w, const char *key, size_t len)
         return;
     }
     if (*st & ST_ITEMS)
-        w_append(w, ",", 1);
+        w_putc(w, ',');
     w_newline(w, w->depth);
     w_string(w, key, len);
     if (w->flags & JSON_WRITE_PRETTY)
         w_append(w, ": ", 2);
     else
-        w_append(w, ":", 1);
+        w_putc(w, ':');
     *st |= ST_ITEMS | ST_KEY;
 }
 
