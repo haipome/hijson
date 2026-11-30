@@ -8,9 +8,12 @@
  *
  * Usage:   copy hijson.h and hijson.c into your project. Requires C99.
  *
- * Build-time options (define them when compiling hijson.c):
- *   JSON_MAX_DEPTH                          max nesting depth, default 512
- *   JSON_MALLOC / JSON_REALLOC / JSON_FREE  custom allocator
+ * Build-time options:
+ *   JSON_MAX_DEPTH                          max nesting depth, default 512.
+ *                                           It sizes json_writer, so define
+ *                                           it for the whole project.
+ *   JSON_MALLOC / JSON_REALLOC / JSON_FREE  custom allocator, define them
+ *                                           when compiling hijson.c.
  */
 
 #ifndef HIJSON_H
@@ -19,6 +22,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <string.h>
 
 #ifdef __cplusplus
 extern "C" {
@@ -69,6 +73,9 @@ typedef struct json_err {
  * on a type mismatch, so lookups can be chained without checks:
  *
  *     json_get_int(json_obj_get(json_obj_get(root, "a"), "b"))
+ *
+ * The queries are inline functions, which is why the layout of a value is
+ * in this header. Read a value through them, not through its fields.
  * --------------------------------------------------------------------- */
 
 typedef struct json_val json_val;
@@ -81,6 +88,36 @@ typedef enum json_type {
     JSON_TYPE_ARR,
     JSON_TYPE_OBJ
 } json_type;
+
+/*
+ * A value is 16 bytes: a tag and a payload. The tag keeps the json_type in
+ * bits 0-2, the kind of number in bits 3-4, the mark of a root in bit 5,
+ * and a length in bits 8-63: string bytes, array items or object pairs.
+ *
+ * The children of a container are stored contiguously. An array of n items
+ * has n children, an object of n pairs has 2n: key, value, key, value ...
+ */
+struct json_val {
+    uint64_t tag;
+    union {
+        int64_t         i;
+        uint64_t        u;      /* also holds a bool */
+        double          d;
+        const char     *str;
+        const json_val *kids;
+        size_t          ofs;    /* index of the first child, while parsing */
+    } u;
+};
+
+#define JSON_TAG_TYPE       0x07
+#define JSON_TAG_KIND       0x1f    /* the type and the kind of number */
+#define JSON_TAG_ROOT       0x20
+#define JSON_TAG_LEN_SHIFT  8
+
+#define JSON_KIND_SINT      (JSON_TYPE_NUM | 0 << 3)    /* negative integer, in u.i */
+#define JSON_KIND_UINT      (JSON_TYPE_NUM | 1 << 3)    /* non-negative integer, in u.u */
+#define JSON_KIND_REAL      (JSON_TYPE_NUM | 2 << 3)    /* double, in u.d */
+#define JSON_KIND_RAW       (JSON_TYPE_NUM | 3 << 3)    /* unconverted text, in u.str */
 
 /* Parse flags */
 #define JSON_PARSE_NUM_RAW  0x01    /* keep numbers as text: json_is_num() is
@@ -107,39 +144,144 @@ void json_free(json_val *root);
 
 /* Type. json_get_type(NULL) returns JSON_TYPE_NULL, use json_is_null() to
  * tell a real null from a missing value. */
-json_type json_get_type(const json_val *v);
+static inline json_type json_get_type(const json_val *v)
+{
+    return v != NULL ? (json_type)(v->tag & JSON_TAG_TYPE) : JSON_TYPE_NULL;
+}
 
-bool json_is_null(const json_val *v);
-bool json_is_bool(const json_val *v);
-bool json_is_num(const json_val *v);    /* any number */
-bool json_is_int(const json_val *v);    /* integer that fits in int64_t */
-bool json_is_uint(const json_val *v);   /* integer that fits in uint64_t */
-bool json_is_real(const json_val *v);   /* has fraction or exponent, or is an
-                                           integer too large for 64 bits */
-bool json_is_str(const json_val *v);
-bool json_is_arr(const json_val *v);
-bool json_is_obj(const json_val *v);
+static inline bool json_is_null(const json_val *v)
+{
+    return v != NULL && (v->tag & JSON_TAG_TYPE) == JSON_TYPE_NULL;
+}
+
+static inline bool json_is_bool(const json_val *v)
+{
+    return v != NULL && (v->tag & JSON_TAG_TYPE) == JSON_TYPE_BOOL;
+}
+
+/* Any number. */
+static inline bool json_is_num(const json_val *v)
+{
+    return v != NULL && (v->tag & JSON_TAG_TYPE) == JSON_TYPE_NUM;
+}
+
+/* An integer that fits in uint64_t. */
+static inline bool json_is_uint(const json_val *v)
+{
+    return v != NULL && (v->tag & JSON_TAG_KIND) == JSON_KIND_UINT;
+}
+
+/* An integer that fits in int64_t. */
+static inline bool json_is_int(const json_val *v)
+{
+    if (v == NULL)
+        return false;
+    return (v->tag & JSON_TAG_KIND) == JSON_KIND_SINT ||
+           (json_is_uint(v) && v->u.u <= (uint64_t)INT64_MAX);
+}
+
+/* A number with a fraction or an exponent, or an integer too large for
+ * 64 bits. */
+static inline bool json_is_real(const json_val *v)
+{
+    return v != NULL && (v->tag & JSON_TAG_KIND) == JSON_KIND_REAL;
+}
+
+static inline bool json_is_str(const json_val *v)
+{
+    return v != NULL && (v->tag & JSON_TAG_TYPE) == JSON_TYPE_STR;
+}
+
+static inline bool json_is_arr(const json_val *v)
+{
+    return v != NULL && (v->tag & JSON_TAG_TYPE) == JSON_TYPE_ARR;
+}
+
+static inline bool json_is_obj(const json_val *v)
+{
+    return v != NULL && (v->tag & JSON_TAG_TYPE) == JSON_TYPE_OBJ;
+}
 
 /* Scalars */
-bool        json_get_bool(const json_val *v);
-int64_t     json_get_int(const json_val *v);    /* 0 unless json_is_int() */
-uint64_t    json_get_uint(const json_val *v);   /* 0 unless json_is_uint() */
-double      json_get_real(const json_val *v);   /* any number, as double */
-const char *json_get_str(const json_val *v);    /* NUL-terminated UTF-8 */
-size_t      json_get_len(const json_val *v);    /* string length in bytes */
+static inline bool json_get_bool(const json_val *v)
+{
+    return json_is_bool(v) && v->u.u != 0;
+}
+
+/* 0 unless json_is_int(). */
+static inline int64_t json_get_int(const json_val *v)
+{
+    if (!json_is_int(v))
+        return 0;
+    return json_is_uint(v) ? (int64_t)v->u.u : v->u.i;
+}
+
+/* 0 unless json_is_uint(). */
+static inline uint64_t json_get_uint(const json_val *v)
+{
+    return json_is_uint(v) ? v->u.u : 0;
+}
+
+/* Any number, as a double. */
+static inline double json_get_real(const json_val *v)
+{
+    if (json_is_real(v))
+        return v->u.d;
+    if (json_is_uint(v))
+        return (double)v->u.u;
+    return json_is_int(v) ? (double)v->u.i : 0;
+}
+
+/* The text of a string, NUL-terminated UTF-8. Also the text of a number
+ * parsed with JSON_PARSE_NUM_RAW. */
+static inline const char *json_get_str(const json_val *v)
+{
+    if (json_is_str(v) || (v != NULL && (v->tag & JSON_TAG_KIND) == JSON_KIND_RAW))
+        return v->u.str;
+    return NULL;
+}
+
+/* The length in bytes of what json_get_str() returns. */
+static inline size_t json_get_len(const json_val *v)
+{
+    return json_get_str(v) != NULL ? (size_t)(v->tag >> JSON_TAG_LEN_SHIFT) : 0;
+}
 
 /* Arrays. Indexing is O(1). */
-size_t          json_arr_size(const json_val *arr);
-const json_val *json_arr_get(const json_val *arr, size_t idx);
+static inline size_t json_arr_size(const json_val *arr)
+{
+    return json_is_arr(arr) ? (size_t)(arr->tag >> JSON_TAG_LEN_SHIFT) : 0;
+}
+
+static inline const json_val *json_arr_get(const json_val *arr, size_t idx)
+{
+    return idx < json_arr_size(arr) ? &arr->u.kids[idx] : NULL;
+}
 
 /* Objects. Key order is preserved, lookup is linear, and the first match
  * wins when a key is duplicated. json_obj_key() returns a C string: a key
  * that contains \u0000 appears cut at that point. */
-size_t          json_obj_size(const json_val *obj);
-const json_val *json_obj_get(const json_val *obj, const char *key);
+static inline size_t json_obj_size(const json_val *obj)
+{
+    return json_is_obj(obj) ? (size_t)(obj->tag >> JSON_TAG_LEN_SHIFT) : 0;
+}
+
 const json_val *json_obj_getn(const json_val *obj, const char *key, size_t len);
-const char     *json_obj_key(const json_val *obj, size_t idx);
-const json_val *json_obj_val(const json_val *obj, size_t idx);
+
+static inline const json_val *json_obj_get(const json_val *obj, const char *key)
+{
+    return key != NULL ? json_obj_getn(obj, key, strlen(key)) : NULL;
+}
+
+static inline const char *json_obj_key(const json_val *obj, size_t idx)
+{
+    return idx < json_obj_size(obj) ? obj->u.kids[idx * 2].u.str : NULL;
+}
+
+static inline const json_val *json_obj_val(const json_val *obj, size_t idx)
+{
+    return idx < json_obj_size(obj) ? &obj->u.kids[idx * 2 + 1] : NULL;
+}
 
 /*
  * Iteration:
@@ -188,7 +330,17 @@ const json_val *json_obj_val(const json_val *obj, size_t idx);
  *     json_writer_free(w);
  * --------------------------------------------------------------------- */
 
-typedef struct json_writer json_writer;
+/* The fields are for the library. Create a writer with json_writer_new()
+ * and use it through the functions below. */
+typedef struct json_writer {
+    char    *buf;
+    size_t   len;
+    size_t   cap;
+    uint32_t flags;
+    int      err;       /* the first error, JSON_OK if none */
+    int      depth;     /* number of open containers */
+    uint8_t  state[JSON_MAX_DEPTH + 1];     /* one byte per open container */
+} json_writer;
 
 /* Write flags */
 #define JSON_WRITE_PRETTY          0x01     /* 4-space indent, one item per line */

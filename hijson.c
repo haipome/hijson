@@ -21,35 +21,8 @@
 /* ------------------------------------------------------------------------
  * Values
  *
- * A value is 16 bytes: a tag and a payload. The tag keeps the json_type in
- * bits 0-2, the kind of number in bits 3-4, the mark of a root in bit 5,
- * and a length in bits 8-63: string bytes, array items or object pairs.
- *
- * The children of a container are stored contiguously. An array of n items
- * has n children, an object of n pairs has 2n: key, value, key, value ...
+ * struct json_val and its tag are described in hijson.h.
  * --------------------------------------------------------------------- */
-
-#define TYPE_MASK   0x07
-#define KIND_MASK   0x1f
-#define ROOT_FLAG   0x20
-#define LEN_SHIFT   8
-
-#define KIND_SINT   (JSON_TYPE_NUM | 0 << 3)    /* negative integer, in u.i */
-#define KIND_UINT   (JSON_TYPE_NUM | 1 << 3)    /* non-negative integer, in u.u */
-#define KIND_REAL   (JSON_TYPE_NUM | 2 << 3)    /* double, in u.d */
-#define KIND_RAW    (JSON_TYPE_NUM | 3 << 3)    /* unconverted text, in u.str */
-
-struct json_val {
-    uint64_t tag;
-    union {
-        int64_t         i;
-        uint64_t        u;      /* also holds a bool */
-        double          d;
-        const char     *str;
-        const json_val *kids;
-        size_t          ofs;    /* index of the first child, while parsing */
-    } u;
-};
 
 /* What json_parse() returns is the `root` member of one of these. */
 typedef struct json_doc {
@@ -60,22 +33,22 @@ typedef struct json_doc {
 
 static json_type type_of(const json_val *v)
 {
-    return (json_type)(v->tag & TYPE_MASK);
+    return (json_type)(v->tag & JSON_TAG_TYPE);
 }
 
 static unsigned kind_of(const json_val *v)
 {
-    return (unsigned)(v->tag & KIND_MASK);
+    return (unsigned)(v->tag & JSON_TAG_KIND);
 }
 
 static size_t len_of(const json_val *v)
 {
-    return (size_t)(v->tag >> LEN_SHIFT);
+    return (size_t)(v->tag >> JSON_TAG_LEN_SHIFT);
 }
 
 static uint64_t make_tag(unsigned kind, size_t len)
 {
-    return kind | (uint64_t)len << LEN_SHIFT;
+    return kind | (uint64_t)len << JSON_TAG_LEN_SHIFT;
 }
 
 /* ------------------------------------------------------------------------
@@ -537,7 +510,7 @@ static bool parse_number(parser *ps, json_val *out)
     ps->cur = p;
 
     if (ps->flags & JSON_PARSE_NUM_RAW) {
-        out->tag = make_tag(KIND_RAW, (size_t)(p - start));
+        out->tag = make_tag(JSON_KIND_RAW, (size_t)(p - start));
         out->u.str = start;
         ps->term = p;
         return true;
@@ -545,12 +518,12 @@ static bool parse_number(parser *ps, json_val *out)
 
     if (integer && exact) {
         if (!neg || mant == 0) {
-            out->tag = KIND_UINT;
+            out->tag = JSON_KIND_UINT;
             out->u.u = mant;
             return true;
         }
         if (mant <= (uint64_t)INT64_MAX + 1) {
-            out->tag = KIND_SINT;
+            out->tag = JSON_KIND_SINT;
             out->u.i = mant > INT64_MAX ? INT64_MIN : -(int64_t)mant;
             return true;
         }
@@ -573,7 +546,7 @@ static bool parse_number(parser *ps, json_val *out)
         if (!isfinite(d))
             return fail_at(ps, start, JSON_ERR_NUMBER, "number out of range");
     }
-    out->tag = KIND_REAL;
+    out->tag = JSON_KIND_REAL;
     out->u.d = d;
     return true;
 }
@@ -699,7 +672,7 @@ static json_doc *doc_new(parser *ps, const json_val *root, char *text, bool own)
         return NULL;
     }
     doc->root = *root;
-    doc->root.tag |= ROOT_FLAG;
+    doc->root.tag |= JSON_TAG_ROOT;
     doc->vals = ps->arena;
     doc->text = own ? text : NULL;
 
@@ -845,7 +818,7 @@ void json_free(json_val *root)
 {
     json_doc *doc = (json_doc *)root;
 
-    if (root != NULL && (root->tag & ROOT_FLAG)) {
+    if (root != NULL && (root->tag & JSON_TAG_ROOT)) {
         JSON_FREE(doc->vals);
         JSON_FREE(doc->text);
         JSON_FREE(doc);
@@ -854,117 +827,9 @@ void json_free(json_val *root)
 
 /* ------------------------------------------------------------------------
  * Queries
+ *
+ * All but this one are inline in hijson.h.
  * --------------------------------------------------------------------- */
-
-json_type json_get_type(const json_val *v)
-{
-    return v != NULL ? type_of(v) : JSON_TYPE_NULL;
-}
-
-bool json_is_null(const json_val *v)
-{
-    return v != NULL && type_of(v) == JSON_TYPE_NULL;
-}
-
-bool json_is_bool(const json_val *v)
-{
-    return v != NULL && type_of(v) == JSON_TYPE_BOOL;
-}
-
-bool json_is_num(const json_val *v)
-{
-    return v != NULL && type_of(v) == JSON_TYPE_NUM;
-}
-
-bool json_is_int(const json_val *v)
-{
-    if (v == NULL)
-        return false;
-    return kind_of(v) == KIND_SINT || (kind_of(v) == KIND_UINT && v->u.u <= INT64_MAX);
-}
-
-bool json_is_uint(const json_val *v)
-{
-    return v != NULL && kind_of(v) == KIND_UINT;
-}
-
-bool json_is_real(const json_val *v)
-{
-    return v != NULL && kind_of(v) == KIND_REAL;
-}
-
-bool json_is_str(const json_val *v)
-{
-    return v != NULL && type_of(v) == JSON_TYPE_STR;
-}
-
-bool json_is_arr(const json_val *v)
-{
-    return v != NULL && type_of(v) == JSON_TYPE_ARR;
-}
-
-bool json_is_obj(const json_val *v)
-{
-    return v != NULL && type_of(v) == JSON_TYPE_OBJ;
-}
-
-bool json_get_bool(const json_val *v)
-{
-    return json_is_bool(v) && v->u.u != 0;
-}
-
-int64_t json_get_int(const json_val *v)
-{
-    return json_is_int(v) ? v->u.i : 0;
-}
-
-uint64_t json_get_uint(const json_val *v)
-{
-    return json_is_uint(v) ? v->u.u : 0;
-}
-
-double json_get_real(const json_val *v)
-{
-    if (v == NULL)
-        return 0;
-    switch (kind_of(v)) {
-    case KIND_SINT: return (double)v->u.i;
-    case KIND_UINT: return (double)v->u.u;
-    case KIND_REAL: return v->u.d;
-    default:        return 0;
-    }
-}
-
-/* Strings and raw numbers both carry text. */
-static bool has_text(const json_val *v)
-{
-    return v != NULL && (type_of(v) == JSON_TYPE_STR || kind_of(v) == KIND_RAW);
-}
-
-const char *json_get_str(const json_val *v)
-{
-    return has_text(v) ? v->u.str : NULL;
-}
-
-size_t json_get_len(const json_val *v)
-{
-    return has_text(v) ? len_of(v) : 0;
-}
-
-size_t json_arr_size(const json_val *arr)
-{
-    return json_is_arr(arr) ? len_of(arr) : 0;
-}
-
-const json_val *json_arr_get(const json_val *arr, size_t idx)
-{
-    return idx < json_arr_size(arr) ? &arr->u.kids[idx] : NULL;
-}
-
-size_t json_obj_size(const json_val *obj)
-{
-    return json_is_obj(obj) ? len_of(obj) : 0;
-}
 
 const json_val *json_obj_getn(const json_val *obj, const char *key, size_t len)
 {
@@ -981,21 +846,6 @@ const json_val *json_obj_getn(const json_val *obj, const char *key, size_t len)
     return NULL;
 }
 
-const json_val *json_obj_get(const json_val *obj, const char *key)
-{
-    return key != NULL ? json_obj_getn(obj, key, strlen(key)) : NULL;
-}
-
-const char *json_obj_key(const json_val *obj, size_t idx)
-{
-    return idx < json_obj_size(obj) ? obj->u.kids[idx * 2].u.str : NULL;
-}
-
-const json_val *json_obj_val(const json_val *obj, size_t idx)
-{
-    return idx < json_obj_size(obj) ? &obj->u.kids[idx * 2 + 1] : NULL;
-}
-
 /* ------------------------------------------------------------------------
  * Writer
  *
@@ -1007,16 +857,6 @@ const json_val *json_obj_val(const json_val *obj, size_t idx)
 #define ST_OBJ    0x01      /* this level is an object */
 #define ST_ITEMS  0x02      /* something was written at this level */
 #define ST_KEY    0x04      /* a key was written and waits for its value */
-
-struct json_writer {
-    char    *buf;
-    size_t   len;
-    size_t   cap;
-    uint32_t flags;
-    int      err;
-    int      depth;
-    uint8_t  state[JSON_MAX_DEPTH + 1];
-};
 
 /* Record the first error. Always returns false. */
 static bool w_fail(json_writer *w, int code)
@@ -1442,11 +1282,11 @@ void json_put_val(json_writer *w, const json_val *v)
         json_put_bool(w, v->u.u != 0);
         break;
     case JSON_TYPE_NUM:
-        if (kind_of(v) == KIND_SINT)
+        if (kind_of(v) == JSON_KIND_SINT)
             json_put_int(w, v->u.i);
-        else if (kind_of(v) == KIND_UINT)
+        else if (kind_of(v) == JSON_KIND_UINT)
             json_put_uint(w, v->u.u);
-        else if (kind_of(v) == KIND_REAL)
+        else if (kind_of(v) == JSON_KIND_REAL)
             json_put_real(w, v->u.d);
         else
             json_put_raw(w, v->u.str, len_of(v));

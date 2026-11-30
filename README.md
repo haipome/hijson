@@ -131,7 +131,9 @@ A failed parse returns NULL and fills in the `json_err` it was given: `code`, th
 
 **Threads.** The library has no global state. Parsed values can be read from several threads at once. A writer belongs to one thread at a time.
 
-**Build-time options.** Define them when compiling `hijson.c`: `JSON_MAX_DEPTH` changes the nesting limit (512 by default), and `JSON_MALLOC`, `JSON_REALLOC` and `JSON_FREE` replace the allocator.
+**Structures in the header.** `struct json_val` and `struct json_writer` are defined in `hijson.h`, and the queries (`json_is_xxx()`, `json_get_xxx()`, `json_arr_xxx()`, `json_obj_xxx()`) are inline functions, so reading a field of a parsed value costs no function call. The fields are for the library: use the functions.
+
+**Build-time options.** `JSON_MAX_DEPTH` changes the nesting limit (512 by default). It sizes `json_writer`, so define it for the whole project. `JSON_MALLOC`, `JSON_REALLOC` and `JSON_FREE` replace the allocator; define them when compiling `hijson.c`.
 
 **Keys with `\u0000`.** `json_obj_key()` returns a C string, so a key that contains `\u0000` appears cut at that point. Looking such a key up with `json_obj_getn()` and writing it back with `json_put_val()` both work.
 
