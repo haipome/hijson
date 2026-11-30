@@ -47,7 +47,9 @@ enum {
     JSON_ERR_DEPTH,     /* nesting deeper than JSON_MAX_DEPTH */
     JSON_ERR_NUMBER,    /* number too large for a double, or NaN/Infinity
                            given to the writer */
-    JSON_ERR_USAGE      /* writer: calls in an invalid order */
+    JSON_ERR_USAGE,     /* writer: calls in an invalid order */
+    JSON_ERR_NOSPACE    /* writer: the text does not fit in the buffer given
+                           to json_writer_init_buf() */
 };
 
 typedef struct json_err {
@@ -130,12 +132,12 @@ struct json_val {
  * error.
  *
  * json_parse()         copies the input, `data` is not needed afterwards.
- * json_parse_insitu()  parses in place without copying: `data` is modified
+ * json_parse_inplace()  parses in place without copying: `data` is modified
  *                      and must outlive the root.
  * json_parse_file()    reads and parses a whole file.
  */
 json_val *json_parse(const char *data, size_t len, uint32_t flags, json_err *err);
-json_val *json_parse_insitu(char *data, size_t len, uint32_t flags, json_err *err);
+json_val *json_parse_inplace(char *data, size_t len, uint32_t flags, json_err *err);
 json_val *json_parse_file(const char *path, uint32_t flags, json_err *err);
 
 /* Free a root and everything under it. NULL is allowed. A value that is
@@ -304,9 +306,9 @@ static inline const json_val *json_obj_val(const json_val *obj, size_t idx)
 /* ------------------------------------------------------------------------
  * Writing
  *
- * A json_writer appends JSON text to an internal buffer and takes care of
- * commas, quoting, escaping and indentation. It produces one top-level
- * value; call json_writer_reset() to start another one.
+ * A json_writer appends JSON text to a buffer and takes care of commas,
+ * quoting, escaping and indentation. It produces one top-level value; call
+ * json_writer_reset() to start another one.
  *
  * Errors are sticky: after the first error every call is a no-op, so only
  * the final result needs to be checked.
@@ -330,12 +332,13 @@ static inline const json_val *json_obj_val(const json_val *obj, size_t idx)
  *     json_writer_free(w);
  * --------------------------------------------------------------------- */
 
-/* The fields are for the library. Create a writer with json_writer_new()
- * and use it through the functions below. */
+/* The fields are for the library. Set a writer up with one of the
+ * functions below and use it through them. */
 typedef struct json_writer {
     char    *buf;
     size_t   len;
     size_t   cap;
+    bool     fixed;     /* `buf` belongs to the caller and cannot grow */
     uint32_t flags;
     int      err;       /* the first error, JSON_OK if none */
     int      depth;     /* number of open containers */
@@ -346,9 +349,33 @@ typedef struct json_writer {
 #define JSON_WRITE_PRETTY          0x01     /* 4-space indent, one item per line */
 #define JSON_WRITE_ESCAPE_UNICODE  0x02     /* output ASCII only, non-ASCII as \uXXXX */
 
+/* A writer on the heap, with a buffer that grows as needed. */
 json_writer *json_writer_new(uint32_t flags);       /* NULL if out of memory */
-void         json_writer_reset(json_writer *w);     /* clear text and error, keep the buffer */
 void         json_writer_free(json_writer *w);
+
+/*
+ * A writer of your own: on the stack, or inside another structure.
+ *
+ * json_writer_init()      the text goes to a buffer that grows as needed.
+ *                         Call json_writer_clear() to free it.
+ * json_writer_init_buf()  the text goes to `buf`, which holds `size` bytes
+ *                         including the terminating NUL. Nothing is ever
+ *                         allocated and nothing has to be freed. Text that
+ *                         does not fit is an error, JSON_ERR_NOSPACE; `buf`
+ *                         is never overrun.
+ *
+ *     char buf[4096];
+ *     json_writer w;
+ *     json_writer_init_buf(&w, buf, sizeof(buf), 0);
+ *     ...
+ *     const char *text = json_writer_data(&w, &len);      text == buf
+ */
+void json_writer_init(json_writer *w, uint32_t flags);
+void json_writer_init_buf(json_writer *w, char *buf, size_t size, uint32_t flags);
+void json_writer_clear(json_writer *w);
+
+/* Start again: clear the text and the error, keep the buffer. */
+void json_writer_reset(json_writer *w);
 
 void json_begin_obj(json_writer *w);
 void json_end_obj(json_writer *w);

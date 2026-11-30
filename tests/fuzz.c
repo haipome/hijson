@@ -149,8 +149,8 @@ static void fuzz_parser(const uint8_t *data, size_t size)
     }
     memcpy(a, data, size);
     memcpy(b, data, size);
-    doc = json_parse_insitu(a, size, 0, &err);
-    raw = json_parse_insitu(b, size, JSON_PARSE_NUM_RAW, &err_raw);
+    doc = json_parse_inplace(a, size, 0, &err);
+    raw = json_parse_inplace(b, size, JSON_PARSE_NUM_RAW, &err_raw);
     copy = json_parse((const char *)data, size, 0, &err_copy);
 
     ENSURE((doc == NULL) == (copy == NULL));
@@ -186,10 +186,20 @@ static void fuzz_parser(const uint8_t *data, size_t size)
  * reports success, the output must be valid JSON. */
 static void fuzz_writer(const uint8_t *data, size_t size)
 {
-    json_writer *w = json_writer_new(size > 0 ? data[0] & 3 : 0);
+    /* half of the time into a buffer of exactly `room` bytes, so that
+     * writing past it is caught */
+    size_t room = size > 1 && (data[0] & 4) ? data[1] * 3u : 0;
+    char *fixed = room ? malloc(room) : NULL;
+    json_writer own;
+    json_writer *w = &own;
     size_t i = 1;
     size_t len = 0;
     const char *text;
+
+    if (fixed != NULL)
+        json_writer_init_buf(w, fixed, room, data[0] & 3);
+    else
+        json_writer_init(w, size > 0 ? data[0] & 3 : 0);
 
     while (i < size) {
         uint8_t op = data[i++];
@@ -221,13 +231,16 @@ static void fuzz_writer(const uint8_t *data, size_t size)
     if (text != NULL) {
         json_val *doc = json_parse(text, len, 0, NULL);
         ENSURE(doc != NULL);
+        ENSURE(fixed == NULL || (text == fixed && len < room));
         nul_in_keys = true;     /* keys are arbitrary bytes here */
         walk(doc);
         json_free(doc);
     } else {
         ENSURE(json_writer_error(w) != JSON_OK);
+        ENSURE(fixed != NULL || json_writer_error(w) != JSON_ERR_NOSPACE);
     }
-    json_writer_free(w);
+    json_writer_clear(w);
+    free(fixed);
 }
 
 int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size);

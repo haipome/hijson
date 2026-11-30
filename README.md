@@ -41,7 +41,7 @@ json_free(root);        /* `name` and `tag` are gone with it */
 - **Arrays are indexed in O(1)** with `json_arr_size()` and `json_arr_get()`.
 - **Objects keep the order of their keys** and are searched linearly. When a key appears twice, `json_obj_get()` returns the first one. `json_obj_key()` and `json_obj_val()` reach a pair by position, and `json_obj_foreach` walks all of them.
 - **Strings are NUL-terminated UTF-8.** `json_get_len()` gives the length in bytes, which is needed for a string that contains `\u0000`.
-- **`json_parse()` copies the text.** `json_parse_insitu()` parses a buffer in place instead: it saves the copy, but it modifies the buffer, and the buffer has to outlive the root.
+- **`json_parse()` copies the text.** `json_parse_inplace()` parses a buffer in place instead: it saves the copy, but it modifies the buffer, and the buffer has to outlive the root.
 
 ## Writing
 
@@ -70,6 +70,24 @@ json_writer_free(w);
 - **The writer handles the syntax**: commas, quoting, escaping and indentation.
 - **`json_put_raw()` appends bytes as they are**, for a value that is already JSON, such as a decimal amount kept as text.
 - **`json_writer_reset()` starts a new value** in the same buffer, so one writer can serve a whole loop.
+
+A writer does not have to live on the heap, and the text can go to memory of your own:
+
+```c
+char buf[4096];
+json_writer w;
+
+json_writer_init_buf(&w, buf, sizeof(buf), 0);
+json_begin_obj(&w);
+json_add_int(&w, "id", 42);
+json_end_obj(&w);
+
+const char *out = json_writer_data(&w, &len);   /* out == buf */
+if (out == NULL && json_writer_error(&w) == JSON_ERR_NOSPACE)
+    fprintf(stderr, "the reply does not fit\n");
+```
+
+With `json_writer_init_buf()` nothing is ever allocated and nothing has to be freed, which suits writing straight into a send buffer. Text that does not fit is an error, and the buffer is never overrun. `json_writer_init()` sets up a writer of your own with a buffer that grows; it is released by `json_writer_clear()`.
 
 ## Changing what was parsed
 
@@ -124,6 +142,7 @@ A failed parse returns NULL and fills in the `json_err` it was given: `code`, th
 | `JSON_ERR_DEPTH` | Arrays and objects are nested deeper than `JSON_MAX_DEPTH`. |
 | `JSON_ERR_NUMBER` | A number is too large for a double, or a NaN or an infinity was given to the writer. |
 | `JSON_ERR_USAGE` | The writer was called in an order that cannot produce JSON. |
+| `JSON_ERR_NOSPACE` | The text does not fit in the buffer given to `json_writer_init_buf()`. |
 
 ## Things to know
 
@@ -152,6 +171,7 @@ A failed parse returns NULL and fills in the `json_err` it was given: `code`, th
 | `json_object()` ... `json_object_set_new()` | `json_begin_obj()`, `json_add_xxx()`, `json_end_obj()` |
 | `json_array()` ... `json_array_append_new()` | `json_begin_arr()`, `json_put_xxx()`, `json_end_arr()` |
 | `json_dumps()` | `json_writer_data()` |
+| `json_dumpb()` | `json_writer_init_buf()` |
 | `json_dump_file()` | `json_writer_to_file()` |
 | `json_deep_copy()` | `json_put_val()` |
 | `json_error_t` | `json_err` |
@@ -192,7 +212,7 @@ make conformance SUITE=<dir>            # JSONTestSuite, <dir> is its test_parsi
 make fuzz CORPUS=<dir> ITER=1000000     # mutation fuzzing from the JSON files in <dir>
 ```
 
-- The unit tests cover every function, 549 checks in all.
+- The unit tests cover every function, 672 checks in all.
 - The out-of-memory tests fail each allocation of the parser and of the writer in turn, and check that the error is reported and nothing leaks.
 - Of [JSONTestSuite](https://github.com/nst/JSONTestSuite), all 95 files that must be accepted are accepted and all 188 that must be rejected are rejected.
 - `tests/fuzz.c` checks that the three ways to parse agree, and that whatever was parsed can be written and parses back to the same text. It works with libFuzzer, and has a mutator of its own for when libFuzzer is not available.

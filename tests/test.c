@@ -492,7 +492,7 @@ static void test_whitespace(void)
 
         p = malloc(len ? len : 1);
         memcpy(p, buf, len);
-        root = json_parse_insitu(p, len, 0, &err);
+        root = json_parse_inplace(p, len, 0, &err);
         CHECK(root != NULL && json_arr_size(root) == 2);
         CHECK(json_get_int(json_arr_get(root, 0)) == 1 && json_get_int(json_arr_get(root, 1)) == 2);
         json_free(root);
@@ -501,7 +501,7 @@ static void test_whitespace(void)
         /* the same with nothing but spaces: must fail at the very end */
         p = malloc(n ? n : 1);
         memset(p, ' ', n);
-        root = json_parse_insitu(p, n, 0, &err);
+        root = json_parse_inplace(p, n, 0, &err);
         CHECK(root == NULL && err.pos == n && err.line == 1 && err.col == n + 1);
         free(p);
     }
@@ -681,13 +681,13 @@ static void test_raw_numbers(void)
     json_free(doc);
 
     memcpy(buf, "12.50 xx", 8);
-    doc = json_parse_insitu(buf, 6, JSON_PARSE_NUM_RAW, NULL);
+    doc = json_parse_inplace(buf, 6, JSON_PARSE_NUM_RAW, NULL);
     CHECK_STR(json_get_str(doc), "12.50");
     CHECK(json_get_str(doc) == buf);
     json_free(doc);
 
     memcpy(buf, "12.50xxx", 8);     /* fills the buffer: must not write buf[5] */
-    doc = json_parse_insitu(buf, 5, JSON_PARSE_NUM_RAW, NULL);
+    doc = json_parse_inplace(buf, 5, JSON_PARSE_NUM_RAW, NULL);
     CHECK_STR(json_get_str(doc), "12.50");
     CHECK(json_get_len(doc) == 5);
     CHECK(memcmp(buf, "12.50xxx", 8) == 0);
@@ -699,7 +699,7 @@ static void test_raw_numbers(void)
     CHECK(doc == NULL);
 }
 
-static void test_insitu(void)
+static void test_inplace(void)
 {
     const char *text = "{\"k\\n\": [\"v\\u4e2d\", 1.5, {\"n\": null}], \"s\": \"plain\"}";
     size_t len = strlen(text);
@@ -709,7 +709,7 @@ static void test_insitu(void)
     const json_val *root, *s;
 
     memcpy(buf, text, len);
-    doc = json_parse_insitu(buf, len, 0, &err);
+    doc = json_parse_inplace(buf, len, 0, &err);
     root = doc;
     CHECK(doc != NULL);
     CHECK_STR(json_obj_key(root, 0), "k\n");
@@ -721,11 +721,11 @@ static void test_insitu(void)
     json_free(doc);
 
     memcpy(buf, text, len);
-    doc = json_parse_insitu(buf, len - 1, 0, &err);     /* truncated */
+    doc = json_parse_inplace(buf, len - 1, 0, &err);     /* truncated */
     CHECK(doc == NULL && err.code == JSON_ERR_SYNTAX);
     free(buf);
 
-    doc = json_parse_insitu(NULL, 0, 0, &err);
+    doc = json_parse_inplace(NULL, 0, 0, &err);
     CHECK(doc == NULL && err.code == JSON_ERR_SYNTAX);
 }
 
@@ -870,6 +870,113 @@ static void test_writer_add(void)
     json_writer_free(p);
     json_writer_free(w);
     json_free(root);
+}
+
+static void build_sample(json_writer *w)
+{
+    json_begin_obj(w);
+    json_add_int(w, "id", 42);
+    json_add_str(w, "name", "hi\n");
+    json_add_arr(w, "list");
+    json_put_real(w, 1.5);
+    json_put_null(w);
+    json_end_arr(w);
+    json_end_obj(w);
+}
+
+/* Writers that are not on the heap, and text in memory of the caller. */
+static void test_writer_own(void)
+{
+    static const char want[] = "{\"id\":42,\"name\":\"hi\\n\",\"list\":[1.5,null]}";
+    const size_t len = sizeof(want) - 1;
+    const char *path = "/tmp/hijson_test_fixed.json";
+    json_writer w;
+    char buf[128];
+    size_t size, n;
+    json_val *root;
+
+    /* on the stack, with a buffer that grows */
+    json_writer_init(&w, 0);
+    build_sample(&w);
+    CHECK_STR(json_writer_data(&w, &n), want);
+    CHECK(n == len);
+    json_writer_reset(&w);
+    json_begin_arr(&w);
+    for (n = 0; n < 2000; n++)
+        json_put_uint(&w, n);
+    json_end_arr(&w);
+    CHECK(json_writer_data(&w, &n) != NULL && n == 2 + 2000 + 10 + 180 + 2700 + 4000 - 1);
+    json_writer_clear(&w);
+    json_writer_clear(&w);      /* harmless */
+    json_put_int(&w, 7);        /* cleared means empty, and usable again */
+    CHECK_STR(text_of(&w), "7");
+    json_writer_clear(&w);
+
+    /* in memory of the caller: every size from too small to enough */
+    for (size = 0; size <= len + 8; size++) {
+        const char *text;
+
+        memset(buf, '#', sizeof(buf));
+        json_writer_init_buf(&w, buf, size, 0);
+        build_sample(&w);
+        text = json_writer_data(&w, &n);
+        if (size >= len + 1) {
+            CHECK(text == buf && n == len && memcmp(buf, want, len + 1) == 0);
+            CHECK(json_writer_error(&w) == JSON_OK);
+        } else {
+            CHECK(text == NULL && json_writer_error(&w) == JSON_ERR_NOSPACE);
+        }
+        /* nothing beyond `size` was touched */
+        for (n = size; n < sizeof(buf) && buf[n] == '#'; n++)
+            ;
+        CHECK(n == sizeof(buf));
+        json_writer_clear(&w);      /* nothing to free, allowed anyway */
+    }
+
+    /* the error sticks until reset, then the same buffer is used again */
+    json_writer_init_buf(&w, buf, 16, 0);
+    json_begin_arr(&w);
+    for (n = 0; n < 100; n++)
+        json_put_uint(&w, n);
+    json_end_arr(&w);
+    CHECK(json_writer_data(&w, NULL) == NULL && json_writer_error(&w) == JSON_ERR_NOSPACE);
+    CHECK(json_writer_to_file(&w, path) == -1);
+    json_writer_reset(&w);
+    json_begin_arr(&w);
+    json_put_str(&w, "fits");
+    json_end_arr(&w);
+    CHECK_STR(json_writer_data(&w, NULL), "[\"fits\"]");
+    CHECK(json_writer_data(&w, NULL) == buf);
+    CHECK(json_writer_to_file(&w, path) == 0);
+    root = json_parse_file(path, 0, NULL);
+    CHECK_STR(json_get_str(json_arr_get(root, 0)), "fits");
+    json_free(root);
+    remove(path);
+
+    /* pretty printing and escaping into a fixed buffer */
+    json_writer_init_buf(&w, buf, sizeof(buf), JSON_WRITE_PRETTY | JSON_WRITE_ESCAPE_UNICODE);
+    json_begin_arr(&w);
+    json_put_str(&w, "\xe4\xb8\xad");
+    json_end_arr(&w);
+    CHECK_STR(text_of(&w), "[\n    \"\\u4e2d\"\n]");
+
+    /* no buffer at all */
+    json_writer_init_buf(&w, NULL, 100, 0);
+    json_put_null(&w);
+    CHECK(json_writer_data(&w, NULL) == NULL && json_writer_error(&w) == JSON_ERR_NOSPACE);
+    json_writer_init_buf(&w, buf, 0, 0);
+    json_put_null(&w);
+    CHECK(json_writer_error(&w) == JSON_ERR_NOSPACE);
+    json_writer_init_buf(&w, buf, 4, 0);
+    json_put_null(&w);          /* "null" needs 5 bytes with its NUL */
+    CHECK(json_writer_error(&w) == JSON_ERR_NOSPACE);
+    json_writer_init_buf(&w, buf, 5, 0);
+    json_put_null(&w);
+    CHECK_STR(text_of(&w), "null");
+
+    json_writer_init(NULL, 0);
+    json_writer_init_buf(NULL, buf, sizeof(buf), 0);
+    json_writer_clear(NULL);
 }
 
 static void test_writer_pretty(void)
@@ -1394,9 +1501,10 @@ int main(void)
     test_errors();
     test_depth();
     test_raw_numbers();
-    test_insitu();
+    test_inplace();
     test_writer_basic();
     test_writer_add();
+    test_writer_own();
     test_writer_pretty();
     test_writer_strings();
     test_writer_numbers();

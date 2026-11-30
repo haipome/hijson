@@ -94,19 +94,19 @@ static json_val *parse_raw(const char *text, size_t len, json_err *err)
 
 static char scratch[1 << 16];
 
-static json_val *parse_insitu(const char *text, size_t len, json_err *err)
+static json_val *parse_inplace(const char *text, size_t len, json_err *err)
 {
     memcpy(scratch, text, len);
-    return json_parse_insitu(scratch, len, 0, err);
+    return json_parse_inplace(scratch, len, 0, err);
 }
 
-/* a raw number that fills the in-situ buffer needs its own copy */
-static json_val *parse_insitu_raw_number(const char *text, size_t len, json_err *err)
+/* a raw number that fills the in-place buffer needs its own copy */
+static json_val *parse_inplace_raw_number(const char *text, size_t len, json_err *err)
 {
     (void)text;
     (void)len;
     memcpy(scratch, "123.456", 7);
-    return json_parse_insitu(scratch, 7, JSON_PARSE_NUM_RAW, err);
+    return json_parse_inplace(scratch, 7, JSON_PARSE_NUM_RAW, err);
 }
 
 static const char *file_path = "/tmp/hijson_oom.json";
@@ -187,6 +187,26 @@ static void run_writer(uint32_t flags)
     CHECK(!"never succeeded");
 }
 
+/* A writer set up with json_writer_init_buf() never allocates: it must work
+ * even when every allocation fails. */
+static void run_fixed_writer(void)
+{
+    static char buf[1 << 16];
+    json_writer w;
+    const char *text;
+
+    fail_after = 0;
+    json_writer_init_buf(&w, buf, sizeof(buf), JSON_WRITE_PRETTY);
+    build(&w);
+    text = json_writer_data(&w, NULL);
+    CHECK(text == buf && json_writer_error(&w) == JSON_OK);
+    CHECK(fail_after == 0);     /* no allocation was even tried */
+    json_writer_clear(&w);
+    fail_after = -1;
+    CHECK(live == 0);
+    printf("%-24s ok without any allocation\n", "fixed writer");
+}
+
 int main(void)
 {
     size_t len;
@@ -198,11 +218,12 @@ int main(void)
 
     run_parse("json_parse", parse_copy, text, len);
     run_parse("json_parse raw", parse_raw, text, len);
-    run_parse("json_parse_insitu", parse_insitu, text, len);
-    run_parse("insitu raw number", parse_insitu_raw_number, text, len);
+    run_parse("json_parse_inplace", parse_inplace, text, len);
+    run_parse("inplace raw number", parse_inplace_raw_number, text, len);
     run_parse("json_parse_file", parse_file, text, len);
     run_writer(0);
     run_writer(JSON_WRITE_PRETTY | JSON_WRITE_ESCAPE_UNICODE);
+    run_fixed_writer();
 
     remove(file_path);
     free(text);

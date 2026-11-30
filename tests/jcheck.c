@@ -61,7 +61,7 @@ int main(int argc, char **argv)
         size_t len = 0;
         char *text = read_file(argv[i], &len);
         char *copy;
-        json_val *doc, *insitu, *from_file;
+        json_val *doc, *inplace, *from_file;
         char verdict;
 
         if (text == NULL) {
@@ -73,19 +73,19 @@ int main(int argc, char **argv)
         /* the three entry points must agree */
         copy = malloc(len ? len : 1);
         memcpy(copy, text, len);
-        insitu = json_parse_insitu(copy, len, 0, NULL);
+        inplace = json_parse_inplace(copy, len, 0, NULL);
         from_file = json_parse_file(argv[i], 0, NULL);
 
         verdict = doc ? 'y' : 'n';
-        if ((doc == NULL) != (insitu == NULL) || (doc == NULL) != (from_file == NULL))
+        if ((doc == NULL) != (inplace == NULL) || (doc == NULL) != (from_file == NULL))
             verdict = '!';
-        else if (doc != NULL && (!stable(doc, 0) || !stable(insitu, JSON_WRITE_PRETTY) ||
+        else if (doc != NULL && (!stable(doc, 0) || !stable(inplace, JSON_WRITE_PRETTY) ||
                                  !stable(from_file, JSON_WRITE_ESCAPE_UNICODE)))
             verdict = '!';
         printf("%c %s\n", verdict, argv[i]);
 
         json_free(doc);
-        json_free(insitu);
+        json_free(inplace);
         json_free(from_file);
         free(copy);
         free(text);

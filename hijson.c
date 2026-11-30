@@ -677,7 +677,7 @@ static json_doc *doc_new(parser *ps, const json_val *root, char *text, bool own)
     doc->text = own ? text : NULL;
 
     /* A raw number at the top level has no delimiter after it. An owned
-     * text always has one spare byte at the end; an in-situ buffer filled
+     * text always has one spare byte at the end; an in-place buffer filled
      * to its last byte has not, so the number is copied. */
     if (ps->term != NULL) {
         if (ps->term < ps->end || own) {
@@ -769,7 +769,7 @@ json_val *json_parse(const char *data, size_t len, uint32_t flags, json_err *err
     return doc_parse(text, len, flags, err, true);
 }
 
-json_val *json_parse_insitu(char *data, size_t len, uint32_t flags, json_err *err)
+json_val *json_parse_inplace(char *data, size_t len, uint32_t flags, json_err *err)
 {
     return doc_parse(data, len, flags, err, false);
 }
@@ -875,6 +875,8 @@ static bool w_grow(json_writer *w, size_t need)
     size_t cap = w->cap ? w->cap : 256;
     char *p;
 
+    if (w->fixed)
+        return w_fail(w, JSON_ERR_NOSPACE);
     while (cap < need)
         cap *= 2;
     p = JSON_REALLOC(w->buf, cap);
@@ -1067,16 +1069,38 @@ static void w_integer(json_writer *w, uint64_t n, bool neg)
     w_append(w, p, (size_t)(end - p));
 }
 
+void json_writer_init_buf(json_writer *w, char *buf, size_t size, uint32_t flags)
+{
+    if (w != NULL) {
+        w->buf = buf;
+        w->cap = buf != NULL ? size : 0;
+        w->fixed = true;
+        w->flags = flags;
+        json_writer_reset(w);
+    }
+}
+
+void json_writer_init(json_writer *w, uint32_t flags)
+{
+    json_writer_init_buf(w, NULL, 0, flags);
+    if (w != NULL)
+        w->fixed = false;
+}
+
+void json_writer_clear(json_writer *w)
+{
+    if (w != NULL) {
+        if (!w->fixed)
+            JSON_FREE(w->buf);
+        json_writer_init(w, w->flags);
+    }
+}
+
 json_writer *json_writer_new(uint32_t flags)
 {
     json_writer *w = JSON_MALLOC(sizeof(*w));
 
-    if (w != NULL) {
-        w->buf = NULL;
-        w->cap = 0;
-        w->flags = flags;
-        json_writer_reset(w);
-    }
+    json_writer_init(w, flags);
     return w;
 }
 
@@ -1092,10 +1116,8 @@ void json_writer_reset(json_writer *w)
 
 void json_writer_free(json_writer *w)
 {
-    if (w != NULL) {
-        JSON_FREE(w->buf);
-        JSON_FREE(w);
-    }
+    json_writer_clear(w);
+    JSON_FREE(w);
 }
 
 void json_begin_obj(json_writer *w)

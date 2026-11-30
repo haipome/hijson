@@ -1,5 +1,6 @@
 /*
- * A tour of hijson: answer a request, keep numbers as text, use files.
+ * A tour of hijson: answer a request, keep numbers as text, write into a
+ * buffer of our own, use files.
  *
  *     make example
  *     ./build/example
@@ -90,6 +91,33 @@ static void raw_numbers(json_writer *w)
     json_free(root);
 }
 
+/*
+ * A writer on the stack that writes into memory of ours. Nothing is
+ * allocated, so there is nothing to free.
+ */
+static void fixed_buffer(void)
+{
+    char buf[64];
+    json_writer w;
+    int i;
+
+    json_writer_init_buf(&w, buf, sizeof(buf), 0);
+    json_begin_obj(&w);
+    json_add_str(&w, "status", "ok");
+    json_add_int(&w, "count", 3);
+    json_end_obj(&w);
+    print(&w);      /* the text is in `buf` */
+
+    /* Text that does not fit is an error. The buffer is never overrun. */
+    json_writer_reset(&w);
+    json_begin_arr(&w);
+    for (i = 0; i < 100; i++)
+        json_put_int(&w, i);
+    json_end_arr(&w);
+    if (json_writer_error(&w) == JSON_ERR_NOSPACE)
+        printf("100 numbers do not fit in %zu bytes\n", sizeof(buf));
+}
+
 static const char *type_name(const json_val *v)
 {
     switch (json_get_type(v)) {
@@ -160,6 +188,8 @@ int main(void)
 
     raw_numbers(w);
     json_writer_free(w);
+
+    fixed_buffer();
 
     config_file("/tmp/hijson_example.json");
     return 0;
