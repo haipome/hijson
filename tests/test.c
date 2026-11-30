@@ -1,0 +1,1232 @@
+/*
+ * hijson unit tests. Build and run with `make test`.
+ */
+
+#include "hijson.h"
+
+#include <float.h>
+#include <locale.h>
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+static int checks;
+static int failures;
+
+#define CHECK(cond)                                                         \
+    do {                                                                    \
+        checks++;                                                           \
+        if (!(cond)) {                                                      \
+            failures++;                                                     \
+            printf("FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond);          \
+        }                                                                   \
+    } while (0)
+
+#define CHECK_STR(got, want)                                                \
+    do {                                                                    \
+        const char *got_ = (got);                                           \
+        checks++;                                                           \
+        if (got_ == NULL || strcmp(got_, (want)) != 0) {                    \
+            failures++;                                                     \
+            printf("FAIL %s:%d: got [%s] want [%s]\n", __FILE__, __LINE__,  \
+                   got_ ? got_ : "(null)", (want));                         \
+        }                                                                   \
+    } while (0)
+
+static json_doc *parse(const char *text)
+{
+    return json_parse(text, strlen(text), 0, NULL);
+}
+
+/* Parse must fail with `code`. */
+static void expect_fail_n(const char *text, size_t len, int code, int line)
+{
+    json_err err;
+    json_doc *doc = json_parse(text, len, 0, &err);
+
+    checks++;
+    if (doc != NULL || err.code != code || err.msg == NULL) {
+        failures++;
+        printf("FAIL %s:%d: [%s] expected error %d, got %d\n", __FILE__, line, text, code,
+               doc ? 0 : err.code);
+    }
+    json_doc_free(doc);
+}
+
+#define EXPECT_FAIL(text, code) expect_fail_n((text), strlen(text), (code), __LINE__)
+
+/* The text of a finished writer, or "<error N>". */
+static const char *text_of(json_writer *w)
+{
+    static char msg[32];
+    const char *s = json_writer_data(w, NULL);
+
+    if (s != NULL)
+        return s;
+    snprintf(msg, sizeof(msg), "<error %d>", json_writer_error(w));
+    return msg;
+}
+
+/* Parse `in` and write it back. */
+static void check_roundtrip(const char *in, uint32_t pflags, uint32_t wflags, const char *want,
+                            int line)
+{
+    json_err err;
+    json_doc *doc = json_parse(in, strlen(in), pflags, &err);
+    json_writer *w = json_writer_new(wflags);
+    const char *got;
+
+    json_put_val(w, json_doc_root(doc));
+    got = doc ? text_of(w) : err.msg;
+    checks++;
+    if (strcmp(got, want) != 0) {
+        failures++;
+        printf("FAIL %s:%d: [%s] -> [%s], want [%s]\n", __FILE__, line, in, got, want);
+    }
+    json_writer_free(w);
+    json_doc_free(doc);
+}
+
+#define ROUNDTRIP(in, want) check_roundtrip((in), 0, 0, (want), __LINE__)
+
+/* ---------------------------------------------------------------------- */
+
+static void test_scalars(void)
+{
+    json_doc *doc;
+    const json_val *v;
+
+    doc = parse("null");
+    v = json_doc_root(doc);
+    CHECK(json_is_null(v) && json_get_type(v) == JSON_TYPE_NULL);
+    CHECK(!json_is_bool(v) && !json_is_num(v) && !json_is_str(v));
+    json_doc_free(doc);
+
+    doc = parse(" true ");
+    v = json_doc_root(doc);
+    CHECK(json_is_bool(v) && json_get_bool(v) && json_get_type(v) == JSON_TYPE_BOOL);
+    json_doc_free(doc);
+
+    doc = parse("\t\r\nfalse\n");
+    v = json_doc_root(doc);
+    CHECK(json_is_bool(v) && !json_get_bool(v));
+    json_doc_free(doc);
+
+    EXPECT_FAIL("", JSON_ERR_SYNTAX);
+    EXPECT_FAIL("   ", JSON_ERR_SYNTAX);
+    EXPECT_FAIL("nul", JSON_ERR_SYNTAX);
+    EXPECT_FAIL("nulll", JSON_ERR_SYNTAX);
+    EXPECT_FAIL("True", JSON_ERR_SYNTAX);
+    EXPECT_FAIL("true false", JSON_ERR_SYNTAX);
+    EXPECT_FAIL("\xef\xbb\xbf{}", JSON_ERR_SYNTAX);    /* BOM */
+    expect_fail_n("null\0", 5, JSON_ERR_SYNTAX, __LINE__);
+    CHECK(json_parse(NULL, 0, 0, NULL) == NULL);
+}
+
+static void check_int(const char *text, int64_t want, int line)
+{
+    json_doc *doc = parse(text);
+    const json_val *v = json_doc_root(doc);
+
+    checks++;
+    if (!json_is_num(v) || !json_is_int(v) || json_is_real(v) || json_get_int(v) != want ||
+        json_get_real(v) != (double)want || json_is_uint(v) != (want >= 0)) {
+        failures++;
+        printf("FAIL %s:%d: integer [%s]\n", __FILE__, line, text);
+    }
+    json_doc_free(doc);
+}
+
+static void check_real(const char *text, double want, int line)
+{
+    json_doc *doc = parse(text);
+    const json_val *v = json_doc_root(doc);
+    double got = json_get_real(v);
+
+    checks++;
+    if (!json_is_num(v) || !json_is_real(v) || json_is_int(v) || json_is_uint(v) ||
+        memcmp(&got, &want, sizeof(got)) != 0 || json_get_int(v) != 0) {
+        failures++;
+        printf("FAIL %s:%d: real [%s] got %.17g want %.17g\n", __FILE__, line, text, got, want);
+    }
+    json_doc_free(doc);
+}
+
+#define CHECK_INT(text, want)  check_int((text), (want), __LINE__)
+#define CHECK_REAL(text, want) check_real((text), (want), __LINE__)
+
+static void test_numbers(void)
+{
+    json_doc *doc;
+    const json_val *v;
+
+    CHECK_INT("0", 0);
+    CHECK_INT("-0", 0);
+    CHECK_INT("7", 7);
+    CHECK_INT("-7", -7);
+    CHECK_INT("1234567890", 1234567890);
+    CHECK_INT("9223372036854775807", INT64_MAX);
+    CHECK_INT("-9223372036854775807", -INT64_MAX);
+    CHECK_INT("-9223372036854775808", INT64_MIN);
+
+    /* above INT64_MAX: unsigned only */
+    doc = parse("9223372036854775808");
+    v = json_doc_root(doc);
+    CHECK(json_is_uint(v) && !json_is_int(v) && !json_is_real(v));
+    CHECK(json_get_uint(v) == (uint64_t)INT64_MAX + 1 && json_get_int(v) == 0);
+    CHECK(json_get_real(v) == 9223372036854775808.0);
+    json_doc_free(doc);
+
+    doc = parse("18446744073709551615");
+    v = json_doc_root(doc);
+    CHECK(json_is_uint(v) && json_get_uint(v) == UINT64_MAX);
+    json_doc_free(doc);
+
+    /* too large for 64 bits: becomes a real */
+    CHECK_REAL("18446744073709551616", 18446744073709551616.0);
+    CHECK_REAL("-9223372036854775809", -9223372036854775809.0);
+    CHECK_REAL("123456789012345678901234567890", 123456789012345678901234567890.0);
+
+    CHECK_REAL("0.0", 0.0);
+    CHECK_REAL("-0.0", -0.0);
+    CHECK_REAL("1.0", 1.0);
+    CHECK_REAL("1.5", 1.5);
+    CHECK_REAL("-1.5", -1.5);
+    CHECK_REAL("0.1", 0.1);
+    CHECK_REAL("3.14159", 3.14159);
+    CHECK_REAL("1e2", 100.0);
+    CHECK_REAL("1E2", 100.0);
+    CHECK_REAL("1e+2", 100.0);
+    CHECK_REAL("1e-2", 0.01);
+    CHECK_REAL("0e0", 0.0);
+    CHECK_REAL("1.25e3", 1250.0);
+    CHECK_REAL("1e22", 1e22);
+    CHECK_REAL("1e23", 1e23);
+    CHECK_REAL("9007199254740992.0", 9007199254740992.0);
+    CHECK_REAL("9007199254740993.0", 9007199254740993.0);
+    CHECK_REAL("0.30000000000000004", 0.30000000000000004);
+    CHECK_REAL("0.1234567890123456789", 0.1234567890123456789);
+    CHECK_REAL("-65.613616999999977", -65.613616999999977);
+    CHECK_REAL("2.2250738585072014e-308", 2.2250738585072014e-308);
+    CHECK_REAL("2.2250738585072011e-308", 2.2250738585072011e-308);
+    CHECK_REAL("4.9e-324", 4.9e-324);
+    CHECK_REAL("5e-324", 5e-324);
+    CHECK_REAL("1.7976931348623157e308", DBL_MAX);
+    CHECK_REAL("1e-400", 0.0);
+    CHECK_REAL("-1e-400", -0.0);
+    CHECK_REAL("0.000000000000000000000000000000000000000000000000000000000000000000000001",
+               1e-72);
+    CHECK_REAL("100000000000000000000000000000000000000000000000000000000000000000000000.0",
+               1e71);
+    CHECK_REAL("1e0000000000000000000000000000000000000000000000000000000000000000000002", 100.0);
+
+    EXPECT_FAIL("1e400", JSON_ERR_NUMBER);
+    EXPECT_FAIL("-1e400", JSON_ERR_NUMBER);
+    EXPECT_FAIL("1e99999999999999999999", JSON_ERR_NUMBER);
+    EXPECT_FAIL("-", JSON_ERR_SYNTAX);
+    EXPECT_FAIL("+1", JSON_ERR_SYNTAX);
+    EXPECT_FAIL("01", JSON_ERR_SYNTAX);
+    EXPECT_FAIL("-01", JSON_ERR_SYNTAX);
+    EXPECT_FAIL("1.", JSON_ERR_SYNTAX);
+    EXPECT_FAIL(".5", JSON_ERR_SYNTAX);
+    EXPECT_FAIL("1.e2", JSON_ERR_SYNTAX);
+    EXPECT_FAIL("1e", JSON_ERR_SYNTAX);
+    EXPECT_FAIL("1e+", JSON_ERR_SYNTAX);
+    EXPECT_FAIL("1e1.5", JSON_ERR_SYNTAX);
+    EXPECT_FAIL("0x10", JSON_ERR_SYNTAX);
+    EXPECT_FAIL("1a", JSON_ERR_SYNTAX);
+    EXPECT_FAIL("NaN", JSON_ERR_SYNTAX);
+    EXPECT_FAIL("Infinity", JSON_ERR_SYNTAX);
+    EXPECT_FAIL("-Infinity", JSON_ERR_SYNTAX);
+}
+
+static void check_string(const char *text, const char *want, size_t want_len, int line)
+{
+    json_doc *doc = parse(text);
+    const json_val *v = json_doc_root(doc);
+
+    checks++;
+    if (!json_is_str(v) || json_get_len(v) != want_len ||
+        memcmp(json_get_str(v), want, want_len + 1) != 0) {
+        failures++;
+        printf("FAIL %s:%d: string [%s]\n", __FILE__, line, text);
+    }
+    json_doc_free(doc);
+}
+
+#define CHECK_STRING(text, want) check_string((text), (want), sizeof(want) - 1, __LINE__)
+
+static void test_strings(void)
+{
+    CHECK_STRING("\"\"", "");
+    CHECK_STRING("\"hello\"", "hello");
+    CHECK_STRING("\"a b\"", "a b");
+    CHECK_STRING("\"\\\"\\\\\\/\\b\\f\\n\\r\\t\"", "\"\\/\b\f\n\r\t");
+    CHECK_STRING("\"\\u0041\\u00e9\\u4E2d\"", "A\xc3\xa9\xe4\xb8\xad");
+    CHECK_STRING("\"\\ud83d\\ude00\"", "\xf0\x9f\x98\x80");
+    CHECK_STRING("\"\\uD83D\\uDE00!\"", "\xf0\x9f\x98\x80!");
+    CHECK_STRING("\"a\\u0000b\"", "a\0b");
+    CHECK_STRING("\"\\u0000\"", "\0");
+    CHECK_STRING("\"\xe4\xb8\xad\xe6\x96\x87\"", "\xe4\xb8\xad\xe6\x96\x87");
+    CHECK_STRING("\"\xf0\x9f\x98\x80\"", "\xf0\x9f\x98\x80");
+    CHECK_STRING("\"x\\ny\xc3\xa9\\tz\"", "x\ny\xc3\xa9\tz");
+    CHECK_STRING("\"\x7f\"", "\x7f");
+    CHECK_STRING("\"\\u007f\\u0080\\u07ff\\u0800\\uffff\"",
+                 "\x7f\xc2\x80\xdf\xbf\xe0\xa0\x80\xef\xbf\xbf");
+    CHECK_STRING("\"\xf4\x8f\xbf\xbf\"", "\xf4\x8f\xbf\xbf");          /* U+10FFFF */
+
+    EXPECT_FAIL("\"", JSON_ERR_SYNTAX);
+    EXPECT_FAIL("\"abc", JSON_ERR_SYNTAX);
+    EXPECT_FAIL("\"abc\\", JSON_ERR_SYNTAX);
+    EXPECT_FAIL("\"abc\\\"", JSON_ERR_SYNTAX);
+    EXPECT_FAIL("\"\\x41\"", JSON_ERR_SYNTAX);
+    EXPECT_FAIL("\"\\u12\"", JSON_ERR_SYNTAX);
+    EXPECT_FAIL("\"\\u12g4\"", JSON_ERR_SYNTAX);
+    EXPECT_FAIL("\"\\ud83d\"", JSON_ERR_SYNTAX);            /* lone high surrogate */
+    EXPECT_FAIL("\"\\ude00\"", JSON_ERR_SYNTAX);            /* lone low surrogate */
+    EXPECT_FAIL("\"\\ud83d\\u0041\"", JSON_ERR_SYNTAX);
+    EXPECT_FAIL("\"\\ud83dx\"", JSON_ERR_SYNTAX);
+    EXPECT_FAIL("\"a\nb\"", JSON_ERR_SYNTAX);               /* raw control character */
+    EXPECT_FAIL("\"a\tb\"", JSON_ERR_SYNTAX);
+    expect_fail_n("\"a\0b\"", 5, JSON_ERR_SYNTAX, __LINE__);
+    EXPECT_FAIL("'a'", JSON_ERR_SYNTAX);
+
+    EXPECT_FAIL("\"\x80\"", JSON_ERR_UTF8);                 /* stray continuation */
+    EXPECT_FAIL("\"\xc3\"", JSON_ERR_UTF8);                 /* truncated */
+    EXPECT_FAIL("\"\xc3(\"", JSON_ERR_UTF8);
+    EXPECT_FAIL("\"\xc0\xaf\"", JSON_ERR_UTF8);             /* overlong */
+    EXPECT_FAIL("\"\xe0\x80\xaf\"", JSON_ERR_UTF8);         /* overlong */
+    EXPECT_FAIL("\"\xf0\x80\x80\xaf\"", JSON_ERR_UTF8);     /* overlong */
+    EXPECT_FAIL("\"\xed\xa0\x80\"", JSON_ERR_UTF8);         /* surrogate */
+    EXPECT_FAIL("\"\xf4\x90\x80\x80\"", JSON_ERR_UTF8);     /* above U+10FFFF */
+    EXPECT_FAIL("\"\xf8\x88\x80\x80\x80\"", JSON_ERR_UTF8);
+    EXPECT_FAIL("\"\xff\"", JSON_ERR_UTF8);
+    EXPECT_FAIL("\"\xe4\xb8", JSON_ERR_UTF8);
+}
+
+static void test_containers(void)
+{
+    json_doc *doc;
+    const json_val *root, *v, *arr;
+    const char *k;
+    size_t i, n;
+    int64_t sum;
+
+    doc = parse("[]");
+    root = json_doc_root(doc);
+    CHECK(json_is_arr(root) && json_arr_size(root) == 0 && json_arr_get(root, 0) == NULL);
+    CHECK(json_get_type(root) == JSON_TYPE_ARR && json_obj_size(root) == 0);
+    json_doc_free(doc);
+
+    doc = parse("{}");
+    root = json_doc_root(doc);
+    CHECK(json_is_obj(root) && json_obj_size(root) == 0 && json_obj_get(root, "a") == NULL);
+    CHECK(json_obj_key(root, 0) == NULL && json_obj_val(root, 0) == NULL);
+    CHECK(json_get_type(root) == JSON_TYPE_OBJ && json_arr_size(root) == 0);
+    json_doc_free(doc);
+
+    doc = parse(" [ 1 , \"two\" , [ 3 , 4 ] , { \"five\" : 5 } , null , true ] ");
+    root = json_doc_root(doc);
+    CHECK(json_arr_size(root) == 6);
+    CHECK(json_get_int(json_arr_get(root, 0)) == 1);
+    CHECK_STR(json_get_str(json_arr_get(root, 1)), "two");
+    CHECK(json_arr_size(json_arr_get(root, 2)) == 2);
+    CHECK(json_get_int(json_arr_get(json_arr_get(root, 2), 1)) == 4);
+    CHECK(json_get_int(json_obj_get(json_arr_get(root, 3), "five")) == 5);
+    CHECK(json_is_null(json_arr_get(root, 4)));
+    CHECK(json_get_bool(json_arr_get(root, 5)));
+    CHECK(json_arr_get(root, 6) == NULL);
+    CHECK(json_arr_get(root, (size_t)-1) == NULL);
+    json_doc_free(doc);
+
+    doc = parse("{\"id\": 42, \"name\": \"hijson\", \"tags\": [\"a\", \"b\"], "
+                "\"nested\": {\"deep\": {\"x\": -1}}, \"\": 0, \"id\": 99}");
+    root = json_doc_root(doc);
+    CHECK(json_obj_size(root) == 6);
+    CHECK(json_get_int(json_obj_get(root, "id")) == 42);    /* first duplicate wins */
+    CHECK_STR(json_get_str(json_obj_get(root, "name")), "hijson");
+    CHECK(json_get_len(json_obj_get(root, "name")) == 6);
+    CHECK(json_get_int(json_obj_get(json_obj_get(json_obj_get(root, "nested"), "deep"), "x")) ==
+          -1);
+    CHECK(json_get_int(json_obj_get(json_obj_get(json_obj_get(root, "no"), "deep"), "x")) == 0);
+    CHECK(json_is_uint(json_obj_get(root, "")));
+    CHECK(json_obj_get(root, "missing") == NULL);
+    CHECK(json_obj_get(root, "i") == NULL);
+    CHECK(json_obj_get(root, "idx") == NULL);
+    CHECK(json_obj_get(root, NULL) == NULL);
+    CHECK(json_obj_getn(root, "name!", 4) == json_obj_get(root, "name"));
+    CHECK(json_obj_getn(root, "name", 3) == NULL);
+    CHECK_STR(json_obj_key(root, 0), "id");
+    CHECK_STR(json_obj_key(root, 4), "");
+    CHECK_STR(json_obj_key(root, 5), "id");
+    CHECK(json_get_int(json_obj_val(root, 5)) == 99);
+    CHECK(json_obj_key(root, 6) == NULL && json_obj_val(root, 6) == NULL);
+
+    n = 0;
+    json_obj_foreach(root, i, k, v) {
+        CHECK(k == json_obj_key(root, i) && v == json_obj_val(root, i));
+        n++;
+    }
+    CHECK(n == 6);
+
+    arr = json_obj_get(root, "tags");
+    n = 0;
+    json_arr_foreach(arr, i, v) {
+        CHECK(json_is_str(v) && i == n);
+        n++;
+    }
+    CHECK(n == 2);
+    json_doc_free(doc);
+
+    doc = parse("[1,2,3,4,5,6,7,8,9,10]");
+    sum = 0;
+    json_arr_foreach(json_doc_root(doc), i, v)
+        sum += json_get_int(v);
+    CHECK(sum == 55);
+    json_doc_free(doc);
+
+    /* a key with an embedded NUL */
+    doc = parse("{\"a\\u0000b\": 1, \"a\": 2}");
+    root = json_doc_root(doc);
+    CHECK(json_get_int(json_obj_getn(root, "a\0b", 3)) == 1);
+    CHECK(json_get_int(json_obj_get(root, "a")) == 2);
+    json_doc_free(doc);
+
+    EXPECT_FAIL("[", JSON_ERR_SYNTAX);
+    EXPECT_FAIL("]", JSON_ERR_SYNTAX);
+    EXPECT_FAIL("[1", JSON_ERR_SYNTAX);
+    EXPECT_FAIL("[1,", JSON_ERR_SYNTAX);
+    EXPECT_FAIL("[1,]", JSON_ERR_SYNTAX);
+    EXPECT_FAIL("[,1]", JSON_ERR_SYNTAX);
+    EXPECT_FAIL("[1 2]", JSON_ERR_SYNTAX);
+    EXPECT_FAIL("[1}", JSON_ERR_SYNTAX);
+    EXPECT_FAIL("[1]]", JSON_ERR_SYNTAX);
+    EXPECT_FAIL("{", JSON_ERR_SYNTAX);
+    EXPECT_FAIL("}", JSON_ERR_SYNTAX);
+    EXPECT_FAIL("{\"a\"", JSON_ERR_SYNTAX);
+    EXPECT_FAIL("{\"a\":", JSON_ERR_SYNTAX);
+    EXPECT_FAIL("{\"a\":1", JSON_ERR_SYNTAX);
+    EXPECT_FAIL("{\"a\":1,", JSON_ERR_SYNTAX);
+    EXPECT_FAIL("{\"a\":1,}", JSON_ERR_SYNTAX);
+    EXPECT_FAIL("{\"a\" 1}", JSON_ERR_SYNTAX);
+    EXPECT_FAIL("{a:1}", JSON_ERR_SYNTAX);
+    EXPECT_FAIL("{1:1}", JSON_ERR_SYNTAX);
+    EXPECT_FAIL("{\"a\":1 \"b\":2}", JSON_ERR_SYNTAX);
+    EXPECT_FAIL("{\"a\":1]", JSON_ERR_SYNTAX);
+    EXPECT_FAIL("{\"a\"}", JSON_ERR_SYNTAX);
+    EXPECT_FAIL("[1] // comment", JSON_ERR_SYNTAX);
+    EXPECT_FAIL("/* c */ [1]", JSON_ERR_SYNTAX);
+}
+
+static void test_null_safety(void)
+{
+    size_t i;
+    const char *k;
+    const json_val *v;
+    int n = 0;
+
+    CHECK(json_doc_root(NULL) == NULL);
+    json_doc_free(NULL);
+    CHECK(json_get_type(NULL) == JSON_TYPE_NULL);
+    CHECK(!json_is_null(NULL) && !json_is_bool(NULL) && !json_is_num(NULL));
+    CHECK(!json_is_int(NULL) && !json_is_uint(NULL) && !json_is_real(NULL));
+    CHECK(!json_is_str(NULL) && !json_is_arr(NULL) && !json_is_obj(NULL));
+    CHECK(!json_get_bool(NULL) && json_get_int(NULL) == 0 && json_get_uint(NULL) == 0);
+    CHECK(json_get_real(NULL) == 0 && json_get_str(NULL) == NULL && json_get_len(NULL) == 0);
+    CHECK(json_arr_size(NULL) == 0 && json_arr_get(NULL, 0) == NULL);
+    CHECK(json_obj_size(NULL) == 0 && json_obj_get(NULL, "a") == NULL);
+    CHECK(json_obj_getn(NULL, "a", 1) == NULL);
+    CHECK(json_obj_key(NULL, 0) == NULL && json_obj_val(NULL, 0) == NULL);
+    json_arr_foreach(NULL, i, v)
+        n++;
+    json_obj_foreach(NULL, i, k, v)
+        n++;
+    (void)k;
+    (void)v;
+    CHECK(n == 0);
+}
+
+/* Getters return zero values on a type mismatch. */
+static void test_type_mismatch(void)
+{
+    json_doc *doc = parse("[\"str\", 1.5, -2, true, null, {\"k\": 1}]");
+    const json_val *root = json_doc_root(doc);
+    const json_val *str = json_arr_get(root, 0);
+    const json_val *real = json_arr_get(root, 1);
+    const json_val *neg = json_arr_get(root, 2);
+    const json_val *obj = json_arr_get(root, 5);
+
+    CHECK(json_get_int(str) == 0 && json_get_real(str) == 0 && !json_get_bool(str));
+    CHECK(json_arr_size(str) == 0 && json_obj_size(str) == 0 && json_obj_get(str, "k") == NULL);
+    CHECK(json_get_int(real) == 0 && json_get_uint(real) == 0 && json_get_str(real) == NULL);
+    CHECK(json_get_int(neg) == -2 && json_get_uint(neg) == 0 && json_get_real(neg) == -2.0);
+    CHECK(json_get_str(obj) == NULL && json_get_len(obj) == 0 && json_arr_get(obj, 0) == NULL);
+    CHECK(json_obj_get(root, "k") == NULL && json_obj_key(root, 0) == NULL);
+    CHECK(json_get_type(real) == JSON_TYPE_NUM && json_get_type(str) == JSON_TYPE_STR);
+    json_doc_free(doc);
+}
+
+static void test_errors(void)
+{
+    json_err err;
+    json_doc *doc;
+    const char *text = "{\n  \"a\": 1,\n  \"b\": ?\n}";
+
+    doc = json_parse(text, strlen(text), 0, &err);
+    CHECK(doc == NULL && err.code == JSON_ERR_SYNTAX);
+    CHECK(err.pos == 19 && err.line == 3 && err.col == 8);
+    CHECK(text[err.pos] == '?');
+
+    /* an unescaped "\n" must not confuse the line count */
+    text = "[\"x\\ny\",\r\n \"\\n\", oops]";
+    doc = json_parse(text, strlen(text), 0, &err);
+    CHECK(doc == NULL && err.line == 2 && err.col == 8 && text[err.pos] == 'o');
+
+    text = "[1, 2";
+    doc = json_parse(text, strlen(text), 0, &err);
+    CHECK(doc == NULL && err.pos == 5 && err.line == 1 && err.col == 6);
+    CHECK_STR(err.msg, "unexpected end of input");
+
+    text = "[\"\xe4\xb8\xadx\xff\"]";
+    doc = json_parse(text, strlen(text), 0, &err);
+    CHECK(doc == NULL && err.code == JSON_ERR_UTF8 && err.pos == 6);
+
+    text = "[1e999]";
+    doc = json_parse(text, strlen(text), 0, &err);
+    CHECK(doc == NULL && err.code == JSON_ERR_NUMBER && err.pos == 1);
+
+    text = "{}";
+    doc = json_parse(text, strlen(text), 0, &err);
+    CHECK(doc != NULL && err.code == JSON_OK && err.msg != NULL);
+    json_doc_free(doc);
+}
+
+static void test_depth(void)
+{
+    size_t n = JSON_MAX_DEPTH + 1;
+    char *text = malloc(n * 2 + 16);
+    json_err err;
+    json_doc *doc;
+    const json_val *v;
+    size_t depth = 0;
+    json_writer *w;
+
+    /* exactly JSON_MAX_DEPTH levels are fine */
+    memset(text, '[', JSON_MAX_DEPTH);
+    memset(text + JSON_MAX_DEPTH, ']', JSON_MAX_DEPTH);
+    doc = json_parse(text, JSON_MAX_DEPTH * 2, 0, &err);
+    CHECK(doc != NULL);
+    for (v = json_doc_root(doc); json_is_arr(v); v = json_arr_get(v, 0))
+        depth++;
+    CHECK(depth == JSON_MAX_DEPTH);
+
+    /* ... and can be written back */
+    w = json_writer_new(0);
+    json_put_val(w, json_doc_root(doc));
+    CHECK(json_writer_data(w, NULL) != NULL);
+    CHECK(strlen(text_of(w)) == JSON_MAX_DEPTH * 2);
+    json_writer_free(w);
+    json_doc_free(doc);
+
+    /* one more is not */
+    memset(text, '[', n);
+    memset(text + n, ']', n);
+    doc = json_parse(text, n * 2, 0, &err);
+    CHECK(doc == NULL && err.code == JSON_ERR_DEPTH && err.pos == JSON_MAX_DEPTH);
+
+    memset(text, '[', n);
+    doc = json_parse(text, n, 0, &err);
+    CHECK(doc == NULL && err.code == JSON_ERR_DEPTH);
+
+    free(text);
+    text = malloc(n * 5);
+    for (depth = 0; depth < n; depth++)
+        memcpy(text + depth * 5, "{\"a\":", 5);
+    doc = json_parse(text, n * 5, 0, &err);
+    CHECK(doc == NULL && err.code == JSON_ERR_DEPTH);
+    free(text);
+
+    w = json_writer_new(0);
+    for (depth = 0; depth < JSON_MAX_DEPTH; depth++)
+        json_begin_arr(w);
+    CHECK(json_writer_error(w) == JSON_OK);
+    json_begin_arr(w);
+    CHECK(json_writer_error(w) == JSON_ERR_DEPTH);
+    json_writer_free(w);
+}
+
+static void test_raw_numbers(void)
+{
+    const char *text = "{\"a\": 1.10, \"b\": [123456789012345678901234567890, -0.0 , 1e5],"
+                       " \"c\": \"s\", \"d\": 7}";
+    json_doc *doc = json_parse(text, strlen(text), JSON_PARSE_NUM_RAW, NULL);
+    const json_val *root = json_doc_root(doc);
+    const json_val *v = json_obj_get(root, "a");
+    const json_val *arr = json_obj_get(root, "b");
+    char buf[8];
+
+    CHECK(json_is_num(v) && !json_is_int(v) && !json_is_uint(v) && !json_is_real(v));
+    CHECK(!json_is_str(v) && json_get_type(v) == JSON_TYPE_NUM);
+    CHECK(json_get_int(v) == 0 && json_get_real(v) == 0);
+    CHECK_STR(json_get_str(v), "1.10");
+    CHECK(json_get_len(v) == 4);
+    CHECK_STR(json_get_str(json_arr_get(arr, 0)), "123456789012345678901234567890");
+    CHECK_STR(json_get_str(json_arr_get(arr, 1)), "-0.0");
+    CHECK_STR(json_get_str(json_arr_get(arr, 2)), "1e5");
+    CHECK_STR(json_get_str(json_obj_get(root, "c")), "s");
+    CHECK_STR(json_get_str(json_obj_get(root, "d")), "7");
+    json_doc_free(doc);
+
+    check_roundtrip(text, JSON_PARSE_NUM_RAW, 0,
+                    "{\"a\":1.10,\"b\":[123456789012345678901234567890,-0.0,1e5],\"c\":\"s\","
+                    "\"d\":7}", __LINE__);
+    check_roundtrip("[1.10]", 0, 0, "[1.1]", __LINE__);
+
+    /* a number at the top level, in every position relative to the end */
+    doc = json_parse("12.50", 5, JSON_PARSE_NUM_RAW, NULL);
+    CHECK_STR(json_get_str(json_doc_root(doc)), "12.50");
+    json_doc_free(doc);
+
+    doc = json_parse(" 12.50 \n", 8, JSON_PARSE_NUM_RAW, NULL);
+    CHECK_STR(json_get_str(json_doc_root(doc)), "12.50");
+    json_doc_free(doc);
+
+    memcpy(buf, "12.50 xx", 8);
+    doc = json_parse_insitu(buf, 6, JSON_PARSE_NUM_RAW, NULL);
+    CHECK_STR(json_get_str(json_doc_root(doc)), "12.50");
+    CHECK(json_get_str(json_doc_root(doc)) == buf);
+    json_doc_free(doc);
+
+    memcpy(buf, "12.50xxx", 8);     /* fills the buffer: must not write buf[5] */
+    doc = json_parse_insitu(buf, 5, JSON_PARSE_NUM_RAW, NULL);
+    CHECK_STR(json_get_str(json_doc_root(doc)), "12.50");
+    CHECK(json_get_len(json_doc_root(doc)) == 5);
+    CHECK(memcmp(buf, "12.50xxx", 8) == 0);
+    json_doc_free(doc);
+
+    doc = json_parse("[1.5, 01]", 9, JSON_PARSE_NUM_RAW, NULL);
+    CHECK(doc == NULL);
+    doc = json_parse("1.5x", 4, JSON_PARSE_NUM_RAW, NULL);
+    CHECK(doc == NULL);
+}
+
+static void test_insitu(void)
+{
+    const char *text = "{\"k\\n\": [\"v\\u4e2d\", 1.5, {\"n\": null}], \"s\": \"plain\"}";
+    size_t len = strlen(text);
+    char *buf = malloc(len);    /* exact size, no terminator */
+    json_err err;
+    json_doc *doc;
+    const json_val *root, *s;
+
+    memcpy(buf, text, len);
+    doc = json_parse_insitu(buf, len, 0, &err);
+    root = json_doc_root(doc);
+    CHECK(doc != NULL);
+    CHECK_STR(json_obj_key(root, 0), "k\n");
+    CHECK_STR(json_get_str(json_arr_get(json_obj_val(root, 0), 0)), "v\xe4\xb8\xad");
+    CHECK(json_get_real(json_arr_get(json_obj_val(root, 0), 1)) == 1.5);
+    s = json_obj_get(root, "s");
+    CHECK_STR(json_get_str(s), "plain");
+    CHECK(json_get_str(s) >= buf && json_get_str(s) < buf + len);   /* points into buf */
+    json_doc_free(doc);
+
+    memcpy(buf, text, len);
+    doc = json_parse_insitu(buf, len - 1, 0, &err);     /* truncated */
+    CHECK(doc == NULL && err.code == JSON_ERR_SYNTAX);
+    free(buf);
+
+    doc = json_parse_insitu(NULL, 0, 0, &err);
+    CHECK(doc == NULL && err.code == JSON_ERR_SYNTAX);
+}
+
+static void test_writer_basic(void)
+{
+    json_writer *w = json_writer_new(0);
+    size_t len = 0;
+
+    json_begin_obj(w);
+    json_put_key(w, "null");    json_put_null(w);
+    json_put_key(w, "t");       json_put_bool(w, true);
+    json_put_key(w, "f");       json_put_bool(w, false);
+    json_put_key(w, "int");     json_put_int(w, -42);
+    json_put_key(w, "uint");    json_put_uint(w, 42);
+    json_put_key(w, "real");    json_put_real(w, 1.5);
+    json_put_key(w, "str");     json_put_str(w, "hi");
+    json_put_key(w, "strn");    json_put_strn(w, "hello", 4);
+    json_put_keyn(w, "keyn!", 4); json_put_raw(w, "1.2300", 6);
+    json_put_key(w, "arr");
+    json_begin_arr(w);
+    json_put_int(w, 1);
+    json_begin_arr(w);
+    json_end_arr(w);
+    json_begin_obj(w);
+    json_end_obj(w);
+    json_end_arr(w);
+    json_put_key(w, "obj");
+    json_begin_obj(w);
+    json_put_key(w, "");
+    json_put_str(w, "");
+    json_end_obj(w);
+    json_end_obj(w);
+
+    CHECK(json_writer_error(w) == JSON_OK);
+    CHECK_STR(json_writer_data(w, &len),
+              "{\"null\":null,\"t\":true,\"f\":false,\"int\":-42,\"uint\":42,\"real\":1.5,"
+              "\"str\":\"hi\",\"strn\":\"hell\",\"keyn\":1.2300,\"arr\":[1,[],{}],"
+              "\"obj\":{\"\":\"\"}}");
+    CHECK(len == strlen(json_writer_data(w, NULL)));
+
+    /* top-level scalars, and reuse */
+    json_writer_reset(w);
+    json_put_int(w, 7);
+    CHECK_STR(text_of(w), "7");
+    json_writer_reset(w);
+    json_put_str(w, "x");
+    CHECK_STR(text_of(w), "\"x\"");
+    json_writer_reset(w);
+    json_begin_arr(w);
+    json_end_arr(w);
+    CHECK_STR(text_of(w), "[]");
+    json_writer_free(w);
+    json_writer_free(NULL);
+}
+
+static void test_writer_pretty(void)
+{
+    json_writer *w = json_writer_new(JSON_WRITE_PRETTY);
+
+    json_begin_obj(w);
+    json_put_key(w, "a");
+    json_put_int(w, 1);
+    json_put_key(w, "b");
+    json_begin_arr(w);
+    json_put_int(w, 1);
+    json_put_str(w, "x");
+    json_begin_obj(w);
+    json_put_key(w, "k");
+    json_put_null(w);
+    json_end_obj(w);
+    json_end_arr(w);
+    json_put_key(w, "c");
+    json_begin_obj(w);
+    json_end_obj(w);
+    json_put_key(w, "d");
+    json_begin_arr(w);
+    json_end_arr(w);
+    json_end_obj(w);
+
+    CHECK_STR(text_of(w),
+              "{\n"
+              "    \"a\": 1,\n"
+              "    \"b\": [\n"
+              "        1,\n"
+              "        \"x\",\n"
+              "        {\n"
+              "            \"k\": null\n"
+              "        }\n"
+              "    ],\n"
+              "    \"c\": {},\n"
+              "    \"d\": []\n"
+              "}");
+    json_writer_free(w);
+
+    check_roundtrip("[[1,2],{\"a\":[]}]", 0, JSON_WRITE_PRETTY,
+                    "[\n    [\n        1,\n        2\n    ],\n    {\n        \"a\": []\n    }\n]",
+                    __LINE__);
+    check_roundtrip("3", 0, JSON_WRITE_PRETTY, "3", __LINE__);
+}
+
+static void check_put_str(const char *s, size_t n, uint32_t flags, const char *want, int line)
+{
+    json_writer *w = json_writer_new(flags);
+
+    json_put_strn(w, s, n);
+    checks++;
+    if (strcmp(text_of(w), want) != 0) {
+        failures++;
+        printf("FAIL %s:%d: got [%s] want [%s]\n", __FILE__, line, text_of(w), want);
+    }
+    json_writer_free(w);
+}
+
+#define CHECK_PUT_STR(s, flags, want) check_put_str((s), sizeof(s) - 1, (flags), (want), __LINE__)
+
+static void test_writer_strings(void)
+{
+    uint32_t esc = JSON_WRITE_ESCAPE_UNICODE;
+
+    CHECK_PUT_STR("", 0, "\"\"");
+    CHECK_PUT_STR("plain text", 0, "\"plain text\"");
+    CHECK_PUT_STR("\"\\/\b\f\n\r\t", 0, "\"\\\"\\\\/\\b\\f\\n\\r\\t\"");
+    CHECK_PUT_STR("\x01\x1f\x7f", 0, "\"\\u0001\\u001f\x7f\"");
+    CHECK_PUT_STR("a\0b", 0, "\"a\\u0000b\"");
+    CHECK_PUT_STR("\xe4\xb8\xad\xe6\x96\x87 ok", 0, "\"\xe4\xb8\xad\xe6\x96\x87 ok\"");
+    CHECK_PUT_STR("\xf0\x9f\x98\x80", 0, "\"\xf0\x9f\x98\x80\"");
+    CHECK_PUT_STR("a\xc3\xa9\"b", 0, "\"a\xc3\xa9\\\"b\"");
+
+    CHECK_PUT_STR("\xc3\xa9\xe4\xb8\xad", esc, "\"\\u00e9\\u4e2d\"");
+    CHECK_PUT_STR("x\xf0\x9f\x98\x80y", esc, "\"x\\ud83d\\ude00y\"");
+    CHECK_PUT_STR("\xf4\x8f\xbf\xbf", esc, "\"\\udbff\\udfff\"");
+    CHECK_PUT_STR("ascii\n", esc, "\"ascii\\n\"");
+
+    CHECK_PUT_STR("\xff", 0, "<error 4>");
+    CHECK_PUT_STR("ab\xc3", 0, "<error 4>");
+    CHECK_PUT_STR("\xed\xa0\x80", 0, "<error 4>");
+    CHECK_PUT_STR("\xc0\xaf", esc, "<error 4>");
+    CHECK(JSON_ERR_UTF8 == 4);
+
+    /* escaped text reads back the same */
+    ROUNDTRIP("\"\\u0001\\\"\\\\\\n\\ud83d\\ude00\\u00e9\"", "\"\\u0001\\\"\\\\\\n\xf0\x9f\x98\x80\xc3\xa9\"");
+    check_roundtrip("[\"\xf0\x9f\x98\x80\xc3\xa9\"]", 0, esc, "[\"\\ud83d\\ude00\\u00e9\"]",
+                    __LINE__);
+}
+
+static void check_put_real(double d, const char *want, int line)
+{
+    json_writer *w = json_writer_new(0);
+
+    json_put_real(w, d);
+    checks++;
+    if (strcmp(text_of(w), want) != 0) {
+        failures++;
+        printf("FAIL %s:%d: got [%s] want [%s]\n", __FILE__, line, text_of(w), want);
+    }
+    json_writer_free(w);
+}
+
+#define CHECK_PUT_REAL(d, want) check_put_real((d), (want), __LINE__)
+
+static void test_writer_numbers(void)
+{
+    json_writer *w = json_writer_new(0);
+
+    json_begin_arr(w);
+    json_put_int(w, 0);
+    json_put_int(w, INT64_MAX);
+    json_put_int(w, INT64_MIN);
+    json_put_uint(w, 0);
+    json_put_uint(w, UINT64_MAX);
+    json_end_arr(w);
+    CHECK_STR(text_of(w), "[0,9223372036854775807,-9223372036854775808,0,18446744073709551615]");
+    json_writer_free(w);
+
+    CHECK_PUT_REAL(0.0, "0.0");
+    CHECK_PUT_REAL(-0.0, "-0.0");
+    CHECK_PUT_REAL(1.0, "1.0");
+    CHECK_PUT_REAL(-1.0, "-1.0");
+    CHECK_PUT_REAL(1.5, "1.5");
+    CHECK_PUT_REAL(0.1, "0.1");
+    CHECK_PUT_REAL(0.2, "0.2");
+    CHECK_PUT_REAL(0.1 + 0.2, "0.30000000000000004");
+    CHECK_PUT_REAL(3.14159, "3.14159");
+    CHECK_PUT_REAL(100.0, "100.0");
+    CHECK_PUT_REAL(123456789012345.0, "123456789012345.0");
+    CHECK_PUT_REAL(1e20, "1e+20");
+    CHECK_PUT_REAL(1e-7, "1e-07");
+    CHECK_PUT_REAL(5e-324, "4.94065645841247e-324");
+    CHECK_PUT_REAL(DBL_MAX, "1.7976931348623157e+308");
+    CHECK_PUT_REAL(-65.613616999999977, "-65.61361699999998");
+    CHECK_PUT_REAL(NAN, "<error 6>");
+    CHECK_PUT_REAL(INFINITY, "<error 6>");
+    CHECK_PUT_REAL(-INFINITY, "<error 6>");
+    CHECK(JSON_ERR_NUMBER == 6);
+
+    ROUNDTRIP("[0, -0, 1.0, 1e2, 1E-2, 0.5e1, 18446744073709551616, -9223372036854775808]",
+              "[0,0,1.0,100.0,0.01,5.0,1.8446744073709552e+19,-9223372036854775808]");
+}
+
+/* Every misuse must set JSON_ERR_USAGE and stick. */
+static void test_writer_usage(void)
+{
+    json_writer *w = json_writer_new(0);
+
+#define USAGE_ERROR(calls)                                                  \
+    do {                                                                    \
+        json_writer_reset(w);                                               \
+        calls;                                                              \
+        CHECK(json_writer_data(w, NULL) == NULL);                           \
+        CHECK(json_writer_error(w) == JSON_ERR_USAGE);                      \
+    } while (0)
+
+    USAGE_ERROR((void)0);                                           /* nothing written */
+    USAGE_ERROR(json_begin_arr(w));                                 /* unclosed */
+    USAGE_ERROR(json_begin_obj(w));
+    USAGE_ERROR((json_put_int(w, 1), json_put_int(w, 2)));          /* two top-level values */
+    USAGE_ERROR((json_begin_arr(w), json_end_arr(w), json_put_null(w)));
+    USAGE_ERROR((json_begin_arr(w), json_end_arr(w), json_begin_arr(w)));
+    USAGE_ERROR(json_put_key(w, "k"));                              /* key outside an object */
+    USAGE_ERROR((json_begin_arr(w), json_put_key(w, "k")));
+    USAGE_ERROR((json_begin_obj(w), json_put_int(w, 1)));           /* value without a key */
+    USAGE_ERROR((json_begin_obj(w), json_begin_arr(w)));
+    USAGE_ERROR((json_begin_obj(w), json_put_key(w, "a"), json_put_key(w, "b")));
+    USAGE_ERROR((json_begin_obj(w), json_put_key(w, "a"), json_end_obj(w)));
+    USAGE_ERROR((json_begin_obj(w), json_end_arr(w)));              /* mismatched end */
+    USAGE_ERROR((json_begin_arr(w), json_end_obj(w)));
+    USAGE_ERROR(json_end_arr(w));
+    USAGE_ERROR(json_end_obj(w));
+    USAGE_ERROR((json_begin_arr(w), json_end_arr(w), json_end_arr(w)));
+    USAGE_ERROR(json_put_str(w, NULL));
+    USAGE_ERROR(json_put_strn(w, NULL, 0));
+    USAGE_ERROR(json_put_raw(w, NULL, 3));
+    USAGE_ERROR(json_put_raw(w, "", 0));
+    USAGE_ERROR((json_begin_obj(w), json_put_key(w, NULL)));
+#undef USAGE_ERROR
+
+    /* the first error sticks, later calls change nothing */
+    json_writer_reset(w);
+    json_begin_arr(w);
+    json_put_real(w, NAN);
+    json_put_int(w, 1);
+    json_end_arr(w);
+    json_end_obj(w);
+    CHECK(json_writer_error(w) == JSON_ERR_NUMBER);
+    CHECK(json_writer_data(w, NULL) == NULL);
+    CHECK(json_writer_to_file(w, "/tmp/hijson_never_written.json") == -1);
+
+    /* reset clears it */
+    json_writer_reset(w);
+    CHECK(json_writer_error(w) == JSON_OK);
+    json_put_bool(w, true);
+    CHECK_STR(text_of(w), "true");
+    json_writer_free(w);
+
+    /* a NULL writer is a no-op everywhere */
+    json_writer_reset(NULL);
+    json_begin_obj(NULL);
+    json_put_key(NULL, "k");
+    json_put_keyn(NULL, "k", 1);
+    json_put_null(NULL);
+    json_put_bool(NULL, true);
+    json_put_int(NULL, 1);
+    json_put_uint(NULL, 1);
+    json_put_real(NULL, 1);
+    json_put_str(NULL, "s");
+    json_put_strn(NULL, "s", 1);
+    json_put_raw(NULL, "1", 1);
+    json_put_val(NULL, NULL);
+    json_begin_arr(NULL);
+    json_end_arr(NULL);
+    json_end_obj(NULL);
+    CHECK(json_writer_data(NULL, NULL) == NULL);
+    CHECK(json_writer_error(NULL) != JSON_OK);
+    CHECK(json_writer_to_file(NULL, "/tmp/x") == -1);
+}
+
+static void test_put_val(void)
+{
+    const char *text = "{\"id\":\"abc\",\"params\":[1,-2,3.5,true,false,null,{\"k\":[]}],"
+                       "\"big\":18446744073709551615}";
+    json_doc *doc = parse(text);
+    const json_val *root = json_doc_root(doc);
+    json_writer *w = json_writer_new(0);
+
+    /* a JSON-RPC style reply that echoes the request id */
+    json_begin_obj(w);
+    json_put_key(w, "id");
+    json_put_val(w, json_obj_get(root, "id"));
+    json_put_key(w, "missing");
+    json_put_val(w, json_obj_get(root, "nope"));
+    json_put_key(w, "echo");
+    json_put_val(w, json_obj_get(root, "params"));
+    json_end_obj(w);
+    CHECK_STR(text_of(w), "{\"id\":\"abc\",\"missing\":null,"
+                          "\"echo\":[1,-2,3.5,true,false,null,{\"k\":[]}]}");
+    json_writer_free(w);
+    json_doc_free(doc);
+
+    ROUNDTRIP(text, text);
+    ROUNDTRIP(" [ ] ", "[]");
+    ROUNDTRIP(" { } ", "{}");
+    ROUNDTRIP("{\"a\":{\"b\":{\"c\":[[[]]]}}}", "{\"a\":{\"b\":{\"c\":[[[]]]}}}");
+    ROUNDTRIP("{\"a\\u0000b\":\"c\\u0000d\"}", "{\"a\\u0000b\":\"c\\u0000d\"}");
+    ROUNDTRIP("{\"dup\":1,\"dup\":2}", "{\"dup\":1,\"dup\":2}");
+}
+
+static void test_files(void)
+{
+    const char *path = "/tmp/hijson_test.json";
+    json_writer *w = json_writer_new(JSON_WRITE_PRETTY);
+    json_err err;
+    json_doc *doc;
+    const json_val *root;
+    FILE *fp;
+    size_t i;
+
+    json_begin_obj(w);
+    json_put_key(w, "port");
+    json_put_int(w, 8080);
+    json_put_key(w, "hosts");
+    json_begin_arr(w);
+    for (i = 0; i < 2000; i++)      /* larger than one read buffer */
+        json_put_str(w, "host.example.com");
+    json_end_arr(w);
+    json_end_obj(w);
+    CHECK(json_writer_to_file(w, path) == 0);
+    CHECK(json_writer_to_file(w, "/nonexistent-dir/x.json") == -1);
+    CHECK(json_writer_error(w) == JSON_OK);
+
+    doc = json_parse_file(path, 0, &err);
+    root = json_doc_root(doc);
+    CHECK(doc != NULL && err.code == JSON_OK);
+    CHECK(json_get_int(json_obj_get(root, "port")) == 8080);
+    CHECK(json_arr_size(json_obj_get(root, "hosts")) == 2000);
+    CHECK_STR(json_get_str(json_arr_get(json_obj_get(root, "hosts"), 1999)), "host.example.com");
+    json_doc_free(doc);
+    json_writer_free(w);
+
+    doc = json_parse_file("/nonexistent-dir/x.json", 0, &err);
+    CHECK(doc == NULL && err.code == JSON_ERR_IO && err.msg != NULL);
+
+    fp = fopen(path, "wb");
+    fputs("{\n  \"a\": [1, 2,\n  }\n", fp);
+    fclose(fp);
+    doc = json_parse_file(path, 0, &err);
+    CHECK(doc == NULL && err.code == JSON_ERR_SYNTAX && err.line == 3 && err.col == 3);
+
+    fp = fopen(path, "wb");
+    fclose(fp);
+    doc = json_parse_file(path, 0, &err);       /* empty file */
+    CHECK(doc == NULL && err.code == JSON_ERR_SYNTAX);
+
+    fp = fopen(path, "wb");
+    fputs("12.5", fp);
+    fclose(fp);
+    doc = json_parse_file(path, JSON_PARSE_NUM_RAW, &err);
+    CHECK_STR(json_get_str(json_doc_root(doc)), "12.5");
+    json_doc_free(doc);
+    remove(path);
+}
+
+/* xorshift64*, good enough to generate test data */
+static uint64_t rng_state = 0x9e3779b97f4a7c15ull;
+
+static uint64_t rng(void)
+{
+    rng_state ^= rng_state >> 12;
+    rng_state ^= rng_state << 25;
+    rng_state ^= rng_state >> 27;
+    return rng_state * 0x2545f4914f6cdd1dull;
+}
+
+/* Any finite double must survive write + parse bit for bit. */
+static void test_real_roundtrip(void)
+{
+    json_writer *w = json_writer_new(0);
+    int i, bad = 0;
+
+    for (i = 0; i < 200000; i++) {
+        uint64_t bits = rng();
+        double d, back;
+        json_doc *doc;
+        size_t len;
+        const char *text;
+
+        if (i % 4 == 0)     /* mix in "ordinary" values */
+            d = (double)(int64_t)(rng() % 2000000 - 1000000) / (double)(1 << (rng() % 20));
+        else if (i % 4 == 1)
+            d = (double)(int64_t)(rng() % 200000000) / 1e4;
+        else
+            memcpy(&d, &bits, sizeof(d));
+        if (!isfinite(d))
+            continue;
+
+        json_writer_reset(w);
+        json_put_real(w, d);
+        text = json_writer_data(w, &len);
+        doc = text ? json_parse(text, len, 0, NULL) : NULL;
+        back = json_get_real(json_doc_root(doc));
+        if (doc == NULL || !json_is_real(json_doc_root(doc)) ||
+            memcmp(&d, &back, sizeof(d)) != 0) {
+            if (bad++ < 5)
+                printf("FAIL real roundtrip: %.17g -> %s\n", d, text ? text : "(error)");
+        }
+        json_doc_free(doc);
+    }
+    CHECK(bad == 0);
+    json_writer_free(w);
+}
+
+/* Parsed reals must match strtod() on the same text. */
+static void test_real_vs_strtod(void)
+{
+    char text[64];
+    int i, bad = 0;
+
+    for (i = 0; i < 300000; i++) {
+        int ndigits = 1 + (int)(rng() % 20);
+        int point = (int)(rng() % (unsigned)(ndigits + 1));
+        int n = 0, j;
+        double want, got;
+        json_doc *doc;
+
+        if (rng() % 2)
+            text[n++] = '-';
+        if (point == 0)
+            text[n++] = '0';
+        for (j = 0; j < ndigits; j++) {
+            if (j == point)
+                text[n++] = '.';
+            text[n++] = (char)('0' + (j == 0 && point > 1 ? 1 + rng() % 9 : rng() % 10));
+        }
+        if (point == ndigits)
+            n += sprintf(text + n, ".0");
+        if (rng() % 2)
+            n += sprintf(text + n, "e%d", (int)(rng() % 700) - 350);
+        text[n] = '\0';
+
+        want = strtod(text, NULL);
+        doc = json_parse(text, (size_t)n, 0, NULL);
+        got = json_get_real(json_doc_root(doc));
+        if (isfinite(want) ? (doc == NULL || memcmp(&want, &got, sizeof(got)) != 0)
+                           : doc != NULL) {
+            if (bad++ < 5)
+                printf("FAIL strtod mismatch: %s -> %.17g, strtod %.17g\n", text, got, want);
+        }
+        json_doc_free(doc);
+    }
+    CHECK(bad == 0);
+}
+
+static void test_int_roundtrip(void)
+{
+    json_writer *w = json_writer_new(0);
+    int i, bad = 0;
+
+    for (i = 0; i < 100000; i++) {
+        uint64_t u = rng() >> (rng() % 64);
+        int64_t s = (int64_t)(rng() >> (rng() % 64)) * (rng() % 2 ? 1 : -1);
+        json_doc *doc;
+        const json_val *root;
+        size_t len;
+        const char *text;
+
+        json_writer_reset(w);
+        json_begin_arr(w);
+        json_put_uint(w, u);
+        json_put_int(w, s);
+        json_end_arr(w);
+        text = json_writer_data(w, &len);
+        doc = json_parse(text, len, 0, NULL);
+        root = json_doc_root(doc);
+        if (json_get_uint(json_arr_get(root, 0)) != u || json_get_int(json_arr_get(root, 1)) != s ||
+            !json_is_uint(json_arr_get(root, 0)) || !json_is_int(json_arr_get(root, 1)))
+            bad++;
+        json_doc_free(doc);
+    }
+    CHECK(bad == 0);
+    json_writer_free(w);
+}
+
+/* Numbers must not depend on the locale's decimal point. */
+static void test_locale(void)
+{
+    static const char *names[] = {"de_DE.UTF-8", "de_DE.utf8", "fr_FR.UTF-8", "de_DE", NULL};
+    const char *text = "[0.1234567890123456789, 1.5e-7]";
+    json_doc *doc;
+    json_writer *w;
+    int i;
+
+    for (i = 0; names[i] != NULL; i++) {
+        if (setlocale(LC_NUMERIC, names[i]) != NULL)
+            break;
+    }
+    if (names[i] == NULL || *localeconv()->decimal_point == '.') {
+        printf("note: no comma-decimal locale installed, locale test skipped\n");
+        setlocale(LC_NUMERIC, "C");
+        return;
+    }
+
+    doc = parse(text);
+    CHECK(json_get_real(json_arr_get(json_doc_root(doc), 0)) == 0.1234567890123456789);
+    CHECK(json_get_real(json_arr_get(json_doc_root(doc), 1)) == 1.5e-7);
+    w = json_writer_new(0);
+    json_put_val(w, json_doc_root(doc));
+    CHECK_STR(text_of(w), "[0.12345678901234568,1.5e-07]");
+    json_writer_reset(w);
+    json_put_real(w, 2.5);
+    CHECK_STR(text_of(w), "2.5");
+    json_writer_free(w);
+    json_doc_free(doc);
+    setlocale(LC_NUMERIC, "C");
+}
+
+/* A document large enough to make every internal array grow many times. */
+static void test_large(void)
+{
+    json_writer *w = json_writer_new(0);
+    json_doc *doc;
+    const json_val *root, *v;
+    size_t len, i, n = 0;
+    const char *text;
+    char *copy;
+
+    json_begin_arr(w);
+    for (i = 0; i < 50000; i++) {
+        json_begin_obj(w);
+        json_put_key(w, "id");
+        json_put_uint(w, i);
+        json_put_key(w, "name");
+        json_put_str(w, "some \"quoted\" name \xe4\xb8\xad");
+        json_put_key(w, "tags");
+        json_begin_arr(w);
+        json_put_real(w, (double)i / 8);
+        json_put_null(w);
+        json_end_arr(w);
+        json_end_obj(w);
+    }
+    json_end_arr(w);
+    text = json_writer_data(w, &len);
+    CHECK(text != NULL);
+
+    doc = json_parse(text, len, 0, NULL);
+    root = json_doc_root(doc);
+    CHECK(json_arr_size(root) == 50000);
+    json_arr_foreach(root, i, v) {
+        if (json_get_uint(json_obj_get(v, "id")) == i &&
+            json_get_real(json_arr_get(json_obj_get(v, "tags"), 0)) == (double)i / 8 &&
+            json_get_len(json_obj_get(v, "name")) == 22)
+            n++;
+    }
+    CHECK(n == 50000);
+
+    /* and it reads back to the same text */
+    copy = malloc(len + 1);
+    memcpy(copy, text, len + 1);
+    json_writer_reset(w);
+    json_put_val(w, root);
+    CHECK_STR(text_of(w), copy);
+    free(copy);
+    json_doc_free(doc);
+    json_writer_free(w);
+}
+
+int main(void)
+{
+    test_scalars();
+    test_numbers();
+    test_strings();
+    test_containers();
+    test_null_safety();
+    test_type_mismatch();
+    test_errors();
+    test_depth();
+    test_raw_numbers();
+    test_insitu();
+    test_writer_basic();
+    test_writer_pretty();
+    test_writer_strings();
+    test_writer_numbers();
+    test_writer_usage();
+    test_put_val();
+    test_files();
+    test_real_roundtrip();
+    test_real_vs_strtod();
+    test_int_roundtrip();
+    test_locale();
+    test_large();
+
+    printf("%d checks, %d failed\n", checks, failures);
+    return failures != 0;
+}
