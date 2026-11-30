@@ -523,6 +523,167 @@ static void test_whitespace(void)
     free(buf);
 }
 
+/* Every way to put three pieces of text next to each other in a string:
+ * plain ASCII, runs outside ASCII, and escapes. */
+static void test_string_pieces(void)
+{
+    static const struct { const char *json, *text; } piece[] = {
+        {"ab", "ab"},
+        {"\xe4\xb8\xad\xe6\x96\x87\xe5\xad\x97", "\xe4\xb8\xad\xe6\x96\x87\xe5\xad\x97"},
+        {"\xf0\x9f\x98\x80\xc3\xa9", "\xf0\x9f\x98\x80\xc3\xa9"},
+        {"\\n", "\n"},
+        {"\\\"", "\""},
+        {"\\u4e2d\\ud83d\\ude00", "\xe4\xb8\xad\xf0\x9f\x98\x80"},
+        {"", ""},
+    };
+    const size_t n = sizeof(piece) / sizeof(piece[0]);
+    char json[128], want[128];
+    size_t i, j, k, len;
+    json_err err;
+    json_val *root;
+    int bad = 0;
+
+    for (i = 0; i < n; i++) {
+        for (j = 0; j < n; j++) {
+            for (k = 0; k < n; k++) {
+                sprintf(json, "[\"%s%s%s\"]", piece[i].json, piece[j].json, piece[k].json);
+                sprintf(want, "%s%s%s", piece[i].text, piece[j].text, piece[k].text);
+                len = strlen(want);
+                root = json_parse(json, strlen(json), 0, NULL);
+                if (root == NULL || json_get_len(json_arr_get(root, 0)) != len ||
+                    memcmp(json_get_str(json_arr_get(root, 0)), want, len + 1) != 0)
+                    bad++;
+                json_free(root);
+
+                /* a bad byte right after the three pieces is found where it is */
+                sprintf(json, "[\"%s%s%s\xff\"]", piece[i].json, piece[j].json, piece[k].json);
+                root = json_parse(json, strlen(json), 0, &err);
+                if (root != NULL || err.code != JSON_ERR_UTF8 ||
+                    (unsigned char)json[err.pos] != 0xff)
+                    bad++;
+                json_free(root);
+            }
+        }
+    }
+    CHECK(bad == 0);
+}
+
+/* Strings that were parsed are written back the same, whichever way they
+ * were parsed and whether or not they are marked as needing no escape. */
+static void test_write_back(void)
+{
+    const char *text = "{\"plain\":\"abc\",\"\xe4\xb8\xad\":\"\xe6\x96\x87 \xf0\x9f\x98\x80\","
+                       "\"esc\\n\":\"a\\\"b\\\\c\\u0001\",\"u\":\"\\u4e2d\",\"\":\"\"}";
+    /* the same, as it is written: an escape that was not needed is gone */
+    const char *want = "{\"plain\":\"abc\",\"\xe4\xb8\xad\":\"\xe6\x96\x87 \xf0\x9f\x98\x80\","
+                       "\"esc\\n\":\"a\\\"b\\\\c\\u0001\",\"u\":\"\xe4\xb8\xad\",\"\":\"\"}";
+    const char *escaped = "{\"plain\":\"abc\",\"\\u4e2d\":\"\\u6587 \\ud83d\\ude00\","
+                          "\"esc\\n\":\"a\\\"b\\\\c\\u0001\",\"u\":\"\\u4e2d\",\"\":\"\"}";
+    size_t len = strlen(text);
+    char *buf = malloc(len + 1);
+    char out[256];
+    json_val *copy = json_parse(text, len, 0, NULL);
+    json_val *inplace;
+    json_writer w;
+    size_t size;
+
+    memcpy(buf, text, len + 1);
+    inplace = json_parse_inplace(buf, len, 0, NULL);
+    CHECK(copy != NULL && inplace != NULL);
+    CHECK(json_is_str(json_obj_get(copy, "plain")) && json_get_type(json_obj_val(copy, 1)) == JSON_TYPE_STR);
+    CHECK(json_get_len(json_obj_get(copy, "plain")) == 3 && json_get_len(json_obj_val(copy, 1)) == 8);
+
+    json_writer_init(&w, 0);
+    json_put_val(&w, copy);
+    CHECK_STR(text_of(&w), want);
+    json_writer_reset(&w);
+    json_put_val(&w, inplace);
+    CHECK_STR(text_of(&w), want);
+    json_writer_clear(&w);
+
+    json_writer_init(&w, JSON_WRITE_ESCAPE_UNICODE);
+    json_put_val(&w, copy);
+    CHECK_STR(text_of(&w), escaped);
+    json_writer_reset(&w);
+    json_put_val(&w, inplace);
+    CHECK_STR(text_of(&w), escaped);
+    json_writer_clear(&w);
+
+    /* into a fixed buffer: one byte short fails, the exact size works */
+    len = strlen(want);
+    for (size = len - 8; size <= len + 1; size++) {
+        json_writer_init_buf(&w, out, size, 0);
+        json_put_val(&w, copy);
+        if (size == len + 1)
+            CHECK_STR(text_of(&w), want);
+        else
+            CHECK(json_writer_data(&w, NULL) == NULL && json_writer_error(&w) == JSON_ERR_NOSPACE);
+    }
+
+    json_free(copy);
+    json_free(inplace);
+    free(buf);
+}
+
+/* The entry points that take a C string, for every length around the limit
+ * of their short path, and with every amount of room left in the buffer. */
+static void test_cstrings(void)
+{
+    static const char *const odd[] = {"", "\"", "\n", "\xc3\xa9"};
+    char in[96], want[128], out[160];
+    json_writer w;
+    size_t n, k, size, len;
+    int bad = 0;
+
+    for (n = 0; n <= 70; n++) {
+        for (k = 0; k < sizeof(odd) / sizeof(odd[0]); k++) {
+            json_val *root;
+
+            /* n letters with odd[k] in the middle */
+            memset(in, 'k', n);
+            strcpy(in + n / 2, odd[k]);
+            memset(in + n / 2 + strlen(odd[k]), 'k', n - n / 2);
+            in[n + strlen(odd[k])] = '\0';
+            len = strlen(in);
+
+            json_writer_init(&w, 0);
+            json_begin_obj(&w);
+            json_put_key(&w, in);
+            json_put_str(&w, in);
+            json_add_str(&w, in, in);
+            json_end_obj(&w);
+            root = json_parse(text_of(&w), strlen(text_of(&w)), 0, NULL);
+            if (root == NULL || json_obj_size(root) != 2 || strcmp(json_obj_key(root, 0), in) != 0 ||
+                strcmp(json_get_str(json_obj_val(root, 0)), in) != 0 ||
+                strcmp(json_obj_key(root, 1), in) != 0 ||
+                json_get_len(json_obj_val(root, 1)) != len)
+                bad++;
+            json_free(root);
+            json_writer_clear(&w);
+
+            /* alone in a fixed buffer of every size: it fits exactly or not at all */
+            json_writer_init(&w, 0);
+            json_put_strn(&w, in, len);
+            strcpy(want, text_of(&w));
+            json_writer_clear(&w);
+            for (size = 0; size <= strlen(want) + 40; size++) {
+                memset(out, '#', sizeof(out));
+                json_writer_init_buf(&w, out, size, 0);
+                json_put_str(&w, in);
+                if (size >= strlen(want) + 1 ? strcmp(text_of(&w), want) != 0
+                                             : json_writer_error(&w) != JSON_ERR_NOSPACE)
+                    bad++;
+                for (len = size; len < sizeof(out) && out[len] == '#'; len++)
+                    ;
+                if (len != sizeof(out))
+                    bad++;      /* wrote past the buffer */
+                len = strlen(in);
+            }
+        }
+    }
+    CHECK(bad == 0);
+}
+
 /* Strings of every length around the point where the writer changes the
  * way it copies, plain and with one byte to escape at every position. */
 static void test_string_lengths(void)
@@ -1224,6 +1385,27 @@ static void test_writer_numbers(void)
     CHECK_PUT_REAL(5e-324, "4.94065645841247e-324");
     CHECK_PUT_REAL(DBL_MAX, "1.7976931348623157e+308");
     CHECK_PUT_REAL(-65.613616999999977, "-65.61361699999998");
+    /* around the eight places the search starts at, and the 10^7 it stops at */
+    CHECK_PUT_REAL(0.5, "0.5");
+    CHECK_PUT_REAL(0.25, "0.25");
+    CHECK_PUT_REAL(43250.12, "43250.12");
+    CHECK_PUT_REAL(0.0005, "0.0005");
+    CHECK_PUT_REAL(0.00001, "0.00001");
+    CHECK_PUT_REAL(0.1234567, "0.1234567");
+    CHECK_PUT_REAL(0.12345678, "0.12345678");
+    CHECK_PUT_REAL(0.123456789, "0.123456789");
+    CHECK_PUT_REAL(0.1234567891, "0.1234567891");
+    CHECK_PUT_REAL(0.00000001, "1e-08");
+    CHECK_PUT_REAL(1.00000001, "1.00000001");
+    CHECK_PUT_REAL(1234567.12345678, "1234567.12345678");
+    CHECK_PUT_REAL(9999999.5, "9999999.5");
+    CHECK_PUT_REAL(9999999.99999999, "9999999.99999999");
+    CHECK_PUT_REAL(10000000.5, "10000000.5");
+    CHECK_PUT_REAL(12345678.125, "12345678.125");
+    CHECK_PUT_REAL(9999999.0, "9999999.0");
+    CHECK_PUT_REAL(10000000.0, "10000000.0");
+    CHECK_PUT_REAL(-0.5, "-0.5");
+    CHECK_PUT_REAL(-1234.5678, "-1234.5678");
     CHECK_PUT_REAL(NAN, "<error 6>");
     CHECK_PUT_REAL(INFINITY, "<error 6>");
     CHECK_PUT_REAL(-INFINITY, "<error 6>");
@@ -1608,6 +1790,9 @@ int main(void)
     test_type_mismatch();
     test_whitespace();
     test_string_lengths();
+    test_string_pieces();
+    test_write_back();
+    test_cstrings();
     test_container_sizes();
     test_free();
     test_errors();

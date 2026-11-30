@@ -205,6 +205,7 @@ typedef struct parser {
     uint32_t    flags;
     int         depth;
     char       *term;       /* where the NUL of the last raw number belongs */
+    unsigned    plain;      /* JSON_TAG_PLAIN if strings may be marked, or 0 */
     json_val   *stack;
     json_val   *stack_first;    /* where the stack started, not to be freed */
     size_t      stack_len;
@@ -435,48 +436,48 @@ static bool parse_string_slow(parser *ps, char *start, char *p, json_val *out)
     char *d = NULL;     /* write position, set by the first escape */
 
     for (;;) {
-        char *run;
-        unsigned char c;
+        char *run = p;  /* a stretch of text that is kept as it is */
         int n;
 
-        if (p == ps->end)
-            return fail_at(ps, p, JSON_ERR_SYNTAX, "unterminated string");
-
-        c = (unsigned char)*p;
-        if (c == '"') {
-            break;
-        } else if (c == '\\') {
-            if (d == NULL)
-                d = p;
-            p = parse_escape(ps, p, &d);
-            if (p == NULL)
-                return false;
-        } else if (c < 0x20) {
-            return fail_at(ps, p, JSON_ERR_SYNTAX, "control character in string");
-        } else {
-            n = utf8_decode(p, ps->end, NULL);
-            if (n == 0)
-                return fail_at(ps, p, JSON_ERR_UTF8, "invalid UTF-8");
-            if (d != NULL) {
-                memmove(d, p, (size_t)n);
-                d += n;
-            }
-            p += n;
+        /* Plain ASCII and whole characters outside ASCII belong to the
+         * stretch. It ends at a quote, a backslash or a byte that is wrong. */
+        for (;;) {
+            while (!special[(unsigned char)*p])
+                p++;
+            if ((unsigned char)*p < 0x80)
+                break;
+            do {
+                n = utf8_decode(p, ps->end, NULL);
+                if (n == 0)
+                    return fail_at(ps, p, JSON_ERR_UTF8, "invalid UTF-8");
+                p += n;
+            } while ((unsigned char)*p >= 0x80);
         }
-
-        run = p;
-        while (!special[(unsigned char)*p])
-            p++;
         if (d != NULL) {
             memmove(d, run, (size_t)(p - run));
             d += p - run;
         }
+
+        if (*p == '"')
+            break;
+        if (p == ps->end)
+            return fail_at(ps, p, JSON_ERR_SYNTAX, "unterminated string");
+        if (*p != '\\')
+            return fail_at(ps, p, JSON_ERR_SYNTAX, "control character in string");
+        if (d == NULL)
+            d = p;
+        p = parse_escape(ps, p, &d);
+        if (p == NULL)
+            return false;
     }
 
-    if (d == NULL)
+    if (d == NULL) {
         d = p;
+        out->tag = make_tag(JSON_TYPE_STR | ps->plain, (size_t)(d - start));
+    } else {
+        out->tag = make_tag(JSON_TYPE_STR, (size_t)(d - start));
+    }
     *d = '\0';      /* overwrites the closing quote or something before it */
-    out->tag = make_tag(JSON_TYPE_STR, (size_t)(d - start));
     out->u.str = start;
     ps->cur = p + 1;
     return true;
@@ -493,7 +494,7 @@ static bool parse_string(parser *ps, json_val *out)
     if (*p != '"')
         return parse_string_slow(ps, start, p, out);
     *p = '\0';
-    out->tag = make_tag(JSON_TYPE_STR, (size_t)(p - start));
+    out->tag = make_tag(JSON_TYPE_STR | ps->plain, (size_t)(p - start));
     out->u.str = start;
     ps->cur = p + 1;
     return true;
@@ -785,6 +786,8 @@ static json_val *doc_parse(json_doc *doc, char *text, size_t len, uint32_t flags
     ps.end = text + len;
     ps.line = 1;
     ps.flags = flags;
+    if (text == (char *)(doc + 1))
+        ps.plain = JSON_TAG_PLAIN;      /* the text is ours, nobody else changes it */
 
     skip_ws(&ps);
     ok = parse_value(&ps, &doc->root);
@@ -1162,6 +1165,52 @@ static void w_string(json_writer *w, const char *s, size_t n)
     w->len += n + 2;
 }
 
+/*
+ * Write the NUL-terminated string `s` as a quoted string. When there is
+ * room, a short plain string is copied while its end is looked for, in one
+ * pass. Any other string goes to w_string() with its length.
+ */
+static void w_cstring(json_writer *w, const char *s)
+{
+    enum { SHORT = 32 };
+    size_t i;
+    char *d;
+
+    if (w->cap - w->len >= SHORT + 3) {     /* two quotes and the NUL */
+        d = w->buf + w->len + 1;
+        for (i = 0; i < SHORT && !special[(unsigned char)s[i]]; i++)
+            d[i] = s[i];
+        if (s[i] == '\0') {
+            d[-1] = '"';
+            d[i] = '"';
+            w->len += i + 2;
+            return;
+        }
+    }
+    w_string(w, s, strlen(s));
+}
+
+/*
+ * Write a string that came from the parser. One that is marked plain is
+ * valid UTF-8 and had nothing to unescape, so it has nothing to escape
+ * either, and is copied as it is.
+ */
+static void w_parsed_string(json_writer *w, const json_val *v)
+{
+    size_t n = len_of(v);
+    char *d;
+
+    if (!(v->tag & JSON_TAG_PLAIN) || (w->flags & JSON_WRITE_ESCAPE_UNICODE)) {
+        w_string(w, v->u.str, n);
+    } else if (w_reserve(w, n + 2)) {
+        d = w->buf + w->len;
+        d[0] = '"';
+        memcpy(d + 1, v->u.str, n);
+        d[n + 1] = '"';
+        w->len += n + 2;
+    }
+}
+
 static void w_integer(json_writer *w, uint64_t n, bool neg)
 {
     char tmp[24];
@@ -1248,31 +1297,46 @@ void json_end_arr(json_writer *w)
     w_close(w, ']', 0);
 }
 
-void json_put_keyn(json_writer *w, const char *key, size_t len)
+/* Called before a key: checks that a key may be written here and writes
+ * the separator. */
+static bool w_begin_key(json_writer *w, const char *key)
 {
-    uint8_t *st;
+    uint8_t st;
 
     if (w == NULL || w->err != JSON_OK)
-        return;
-    st = &w->state[w->depth];
-    if (!(*st & ST_OBJ) || (*st & ST_KEY) || key == NULL) {
-        w_fail(w, JSON_ERR_USAGE);
-        return;
-    }
-    if (*st & ST_ITEMS)
+        return false;
+    st = w->state[w->depth];
+    if (!(st & ST_OBJ) || (st & ST_KEY) || key == NULL)
+        return w_fail(w, JSON_ERR_USAGE);
+    if (st & ST_ITEMS)
         w_putc(w, ',');
     w_newline(w, w->depth);
-    w_string(w, key, len);
+    return true;
+}
+
+static void w_end_key(json_writer *w)
+{
     if (w->flags & JSON_WRITE_PRETTY)
         w_append(w, ": ", 2);
     else
         w_putc(w, ':');
-    *st |= ST_ITEMS | ST_KEY;
+    w->state[w->depth] |= ST_ITEMS | ST_KEY;
+}
+
+void json_put_keyn(json_writer *w, const char *key, size_t len)
+{
+    if (w_begin_key(w, key)) {
+        w_string(w, key, len);
+        w_end_key(w);
+    }
 }
 
 void json_put_key(json_writer *w, const char *key)
 {
-    json_put_keyn(w, key, key != NULL ? strlen(key) : 0);
+    if (w_begin_key(w, key)) {
+        w_cstring(w, key);
+        w_end_key(w);
+    }
 }
 
 void json_put_null(json_writer *w)
@@ -1307,6 +1371,12 @@ void json_put_uint(json_writer *w, uint64_t n)
  * an integer m. Since m and 10^k are exact doubles, m / 10^k is correctly
  * rounded, which is what a parser computes for the text "m e-k". So when
  * the division gives back `a`, the text is proven right.
+ *
+ * The search starts at eight places when `a` is below 10^7 and not whole,
+ * which finds most decimals met in practice at the first try. Nothing is
+ * missed: if fewer places are enough, m * 10^k has at most 15 digits at
+ * k = 8, where the product still rounds to the same digits followed by
+ * zeros. The zeros are dropped afterwards.
  */
 static bool w_real_plain(json_writer *w, double a, bool neg)
 {
@@ -1316,7 +1386,7 @@ static bool w_real_plain(json_writer *w, double a, bool neg)
     uint64_t m = 0;
     int k, i;
 
-    for (k = 0; ; k++) {
+    for (k = a < 1e7 && a != (double)(uint64_t)a ? 8 : 0; ; k++) {
         double t;
 
         if (k > 22 || (t = a * powers_of_ten[k]) >= EXACT_INT_MAX)
@@ -1327,6 +1397,8 @@ static bool w_real_plain(json_writer *w, double a, bool neg)
         if ((double)m / powers_of_ten[k] == a)
             break;
     }
+    for (; k > 0 && m % 10 == 0; k--)
+        m /= 10;
 
     /* the digits of m, with a point before the last k of them */
     if (k == 0)
@@ -1387,7 +1459,12 @@ void json_put_strn(json_writer *w, const char *s, size_t len)
 
 void json_put_str(json_writer *w, const char *s)
 {
-    json_put_strn(w, s, s != NULL ? strlen(s) : 0);
+    if (!w_begin_value(w))
+        return;
+    if (s == NULL)
+        w_fail(w, JSON_ERR_USAGE);
+    else
+        w_cstring(w, s);
 }
 
 void json_put_raw(json_writer *w, const char *s, size_t len)
@@ -1422,7 +1499,8 @@ void json_put_val(json_writer *w, const json_val *v)
             json_put_raw(w, v->u.str, len_of(v));
         break;
     case JSON_TYPE_STR:
-        json_put_strn(w, v->u.str, len_of(v));
+        if (w_begin_value(w))
+            w_parsed_string(w, v);
         break;
     case JSON_TYPE_ARR:
         json_begin_arr(w);
@@ -1434,7 +1512,10 @@ void json_put_val(json_writer *w, const json_val *v)
         json_begin_obj(w);
         for (i = 0, n = len_of(v); i < n; i++) {
             const json_val *kv = &v->u.kids[i * 2];
-            json_put_keyn(w, kv->u.str, len_of(kv));
+            if (w_begin_key(w, kv->u.str)) {
+                w_parsed_string(w, kv);
+                w_end_key(w);
+            }
             json_put_val(w, kv + 1);
         }
         json_end_obj(w);

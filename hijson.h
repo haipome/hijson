@@ -94,8 +94,8 @@ typedef enum json_type {
 
 /*
  * A value is 16 bytes: a tag and a payload. The tag keeps the json_type in
- * bits 0-2, the kind of number in bits 3-4, the mark of a root in bit 5,
- * and a length in bits 8-63: string bytes, array items or object pairs.
+ * bits 0-2, the kind of number in bits 3-4, two marks in bits 5 and 6, and
+ * a length in bits 8-63: string bytes, array items or object pairs.
  *
  * The children of a container are stored contiguously. An array of n items
  * has n children, an object of n pairs has 2n: key, value, key, value ...
@@ -114,6 +114,7 @@ struct json_val {
 #define JSON_TAG_TYPE       0x07
 #define JSON_TAG_KIND       0x1f    /* the type and the kind of number */
 #define JSON_TAG_ROOT       0x20
+#define JSON_TAG_PLAIN      0x40    /* a string with nothing to escape */
 #define JSON_TAG_LEN_SHIFT  8
 
 #define JSON_KIND_SINT      (JSON_TYPE_NUM | 0 << 3)    /* negative integer, in u.i */
