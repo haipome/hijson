@@ -1447,6 +1447,72 @@ void json_put_val(json_writer *w, const json_val *v)
     }
 }
 
+void json_add_null(json_writer *w, const char *key)
+{
+    json_put_key(w, key);
+    json_put_null(w);
+}
+
+void json_add_bool(json_writer *w, const char *key, bool b)
+{
+    json_put_key(w, key);
+    json_put_bool(w, b);
+}
+
+void json_add_int(json_writer *w, const char *key, int64_t n)
+{
+    json_put_key(w, key);
+    json_put_int(w, n);
+}
+
+void json_add_uint(json_writer *w, const char *key, uint64_t n)
+{
+    json_put_key(w, key);
+    json_put_uint(w, n);
+}
+
+void json_add_real(json_writer *w, const char *key, double d)
+{
+    json_put_key(w, key);
+    json_put_real(w, d);
+}
+
+void json_add_str(json_writer *w, const char *key, const char *s)
+{
+    json_put_key(w, key);
+    json_put_str(w, s);
+}
+
+void json_add_strn(json_writer *w, const char *key, const char *s, size_t len)
+{
+    json_put_key(w, key);
+    json_put_strn(w, s, len);
+}
+
+void json_add_raw(json_writer *w, const char *key, const char *s, size_t len)
+{
+    json_put_key(w, key);
+    json_put_raw(w, s, len);
+}
+
+void json_add_val(json_writer *w, const char *key, const json_val *v)
+{
+    json_put_key(w, key);
+    json_put_val(w, v);
+}
+
+void json_add_obj(json_writer *w, const char *key)
+{
+    json_put_key(w, key);
+    json_begin_obj(w);
+}
+
+void json_add_arr(json_writer *w, const char *key)
+{
+    json_put_key(w, key);
+    json_begin_arr(w);
+}
+
 const char *json_writer_data(json_writer *w, size_t *len)
 {
     if (w == NULL)

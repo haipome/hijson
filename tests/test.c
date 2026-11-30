@@ -726,6 +726,97 @@ static void test_writer_basic(void)
     json_writer_free(NULL);
 }
 
+/* json_add_xxx() is json_put_key() followed by the value. */
+static void test_writer_add(void)
+{
+    json_val *root = parse("{\"x\": [1, {\"y\": null}]}");
+    json_writer *w = json_writer_new(0);
+    json_writer *p = json_writer_new(JSON_WRITE_PRETTY);
+
+    json_begin_obj(w);
+    json_add_null(w, "null");
+    json_add_bool(w, "t", true);
+    json_add_bool(w, "f", false);
+    json_add_int(w, "int", -42);
+    json_add_uint(w, "uint", UINT64_MAX);
+    json_add_real(w, "real", 1.5);
+    json_add_str(w, "str", "hi \"there\"");
+    json_add_strn(w, "strn", "hello", 4);
+    json_add_raw(w, "raw", "1.2300", 6);
+    json_add_val(w, "val", json_obj_get(root, "x"));
+    json_add_val(w, "missing", json_obj_get(root, "nope"));
+    json_add_obj(w, "obj");
+    json_add_int(w, "a", 1);
+    json_add_arr(w, "empty");
+    json_end_arr(w);
+    json_end_obj(w);
+    json_add_arr(w, "arr");
+    json_put_int(w, 1);
+    json_begin_obj(w);
+    json_add_str(w, "k", "v");
+    json_end_obj(w);
+    json_end_arr(w);
+    json_add_str(w, "", "empty key");
+    json_end_obj(w);
+    CHECK(json_writer_error(w) == JSON_OK);
+    CHECK_STR(text_of(w),
+              "{\"null\":null,\"t\":true,\"f\":false,\"int\":-42,"
+              "\"uint\":18446744073709551615,\"real\":1.5,\"str\":\"hi \\\"there\\\"\","
+              "\"strn\":\"hell\",\"raw\":1.2300,\"val\":[1,{\"y\":null}],\"missing\":null,"
+              "\"obj\":{\"a\":1,\"empty\":[]},\"arr\":[1,{\"k\":\"v\"}],\"\":\"empty key\"}");
+
+    json_begin_obj(p);
+    json_add_int(p, "a", 1);
+    json_add_arr(p, "b");
+    json_put_bool(p, true);
+    json_end_arr(p);
+    json_add_obj(p, "c");
+    json_end_obj(p);
+    json_end_obj(p);
+    CHECK_STR(text_of(p), "{\n    \"a\": 1,\n    \"b\": [\n        true\n    ],\n    \"c\": {}\n}");
+
+#define ADD_ERROR(code, calls)                                              \
+    do {                                                                    \
+        json_writer_reset(w);                                               \
+        calls;                                                              \
+        CHECK(json_writer_data(w, NULL) == NULL);                           \
+        CHECK(json_writer_error(w) == (code));                              \
+    } while (0)
+
+    /* a member needs an object around it */
+    ADD_ERROR(JSON_ERR_USAGE, json_add_int(w, "a", 1));
+    ADD_ERROR(JSON_ERR_USAGE, json_add_obj(w, "a"));
+    ADD_ERROR(JSON_ERR_USAGE, (json_begin_arr(w), json_add_int(w, "a", 1)));
+    ADD_ERROR(JSON_ERR_USAGE, (json_begin_arr(w), json_add_arr(w, "a")));
+    ADD_ERROR(JSON_ERR_USAGE, (json_begin_obj(w), json_put_key(w, "a"), json_add_int(w, "b", 1)));
+    ADD_ERROR(JSON_ERR_USAGE, (json_begin_obj(w), json_add_int(w, NULL, 1)));
+    ADD_ERROR(JSON_ERR_USAGE, (json_begin_obj(w), json_add_str(w, "a", NULL)));
+    ADD_ERROR(JSON_ERR_USAGE, (json_begin_obj(w), json_add_obj(w, "a"), json_end_arr(w)));
+    ADD_ERROR(JSON_ERR_USAGE, (json_begin_obj(w), json_add_arr(w, "a"), json_end_obj(w)));
+    ADD_ERROR(JSON_ERR_USAGE, (json_begin_obj(w), json_add_arr(w, "a")));
+    ADD_ERROR(JSON_ERR_NUMBER, (json_begin_obj(w), json_add_real(w, "a", NAN), json_end_obj(w)));
+    ADD_ERROR(JSON_ERR_UTF8, (json_begin_obj(w), json_add_str(w, "a", "\xff"), json_end_obj(w)));
+    ADD_ERROR(JSON_ERR_UTF8, (json_begin_obj(w), json_add_int(w, "\xff", 1), json_end_obj(w)));
+#undef ADD_ERROR
+
+    /* a NULL writer is a no-op */
+    json_add_null(NULL, "k");
+    json_add_bool(NULL, "k", true);
+    json_add_int(NULL, "k", 1);
+    json_add_uint(NULL, "k", 1);
+    json_add_real(NULL, "k", 1);
+    json_add_str(NULL, "k", "s");
+    json_add_strn(NULL, "k", "s", 1);
+    json_add_raw(NULL, "k", "1", 1);
+    json_add_val(NULL, "k", NULL);
+    json_add_obj(NULL, "k");
+    json_add_arr(NULL, "k");
+
+    json_writer_free(p);
+    json_writer_free(w);
+    json_free(root);
+}
+
 static void test_writer_pretty(void)
 {
     json_writer *w = json_writer_new(JSON_WRITE_PRETTY);
@@ -1249,6 +1340,7 @@ int main(void)
     test_raw_numbers();
     test_insitu();
     test_writer_basic();
+    test_writer_add();
     test_writer_pretty();
     test_writer_strings();
     test_writer_numbers();

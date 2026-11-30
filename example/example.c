@@ -54,21 +54,15 @@ static void handle_request(json_writer *w, const char *text)
 
     json_writer_reset(w);
     json_begin_obj(w);
-    json_put_key(w, "id");
-    json_put_val(w, json_obj_get(root, "id"));  /* copied as it is, null if there is none */
+    json_add_val(w, "id", json_obj_get(root, "id"));    /* copied as it is, null if there is none */
     if (problem == NULL) {
-        json_put_key(w, "result");
-        json_put_real(w, sum);
+        json_add_real(w, "result", sum);
     } else {
-        json_put_key(w, "error");
-        json_begin_obj(w);
-        json_put_key(w, "message");
-        json_put_str(w, problem);
+        json_add_obj(w, "error");
+        json_add_str(w, "message", problem);
         if (root == NULL) {
-            json_put_key(w, "line");
-            json_put_uint(w, err.line);
-            json_put_key(w, "col");
-            json_put_uint(w, err.col);
+            json_add_uint(w, "line", err.line);
+            json_add_uint(w, "col", err.col);
         }
         json_end_obj(w);
     }
@@ -120,17 +114,12 @@ static void config_file(const char *path)
     size_t i;
 
     json_begin_obj(w);
-    json_put_key(w, "listen");
-    json_put_str(w, "0.0.0.0:8080");
-    json_put_key(w, "workers");
-    json_put_int(w, 4);
-    json_put_key(w, "timeout");
-    json_put_real(w, 1.5);
-    json_put_key(w, "debug");
-    json_put_bool(w, false);
-    json_put_key(w, "peers");
-    json_begin_arr(w);
-    json_put_str(w, "10.0.0.1");
+    json_add_str(w, "listen", "0.0.0.0:8080");
+    json_add_int(w, "workers", 4);
+    json_add_real(w, "timeout", 1.5);
+    json_add_bool(w, "debug", false);
+    json_add_arr(w, "peers");       /* the key, and the start of the array */
+    json_put_str(w, "10.0.0.1");    /* items of an array have no key */
     json_put_str(w, "10.0.0.2");
     json_end_arr(w);
     json_end_obj(w);

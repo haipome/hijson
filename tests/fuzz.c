@@ -198,7 +198,7 @@ static void fuzz_writer(const uint8_t *data, size_t size)
 
         if (n > size - i)
             n = size - i;
-        switch (op % 12) {
+        switch (op % 16) {
         case 0:  json_begin_obj(w); break;
         case 1:  json_end_obj(w); break;
         case 2:  json_begin_arr(w); break;
@@ -211,6 +211,10 @@ static void fuzz_writer(const uint8_t *data, size_t size)
         case 9:  json_put_uint(w, (uint64_t)op << (n * 7)); break;
         case 10: json_put_real(w, (double)(int8_t)op / (double)(n * n * n + 1)); break;
         case 11: json_put_raw(w, "-1.50", 5); break;
+        case 12: json_add_int(w, "n", (int64_t)op - 128); break;
+        case 13: json_add_strn(w, "s", arg, n); i += n; break;
+        case 14: json_add_obj(w, "o"); break;
+        case 15: json_add_arr(w, "a"); break;
         }
     }
     text = json_writer_data(w, &len);

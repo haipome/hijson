@@ -169,11 +169,14 @@ const json_val *json_obj_val(const json_val *obj, size_t idx);
  * Errors are sticky: after the first error every call is a no-op, so only
  * the final result needs to be checked.
  *
+ * json_put_xxx() writes one value: an item of an array, or the top-level
+ * value. json_add_xxx() writes one member of an object, a key with its
+ * value.
+ *
  *     json_writer *w = json_writer_new(0);
  *     json_begin_obj(w);
- *         json_put_key(w, "id");    json_put_int(w, 42);
- *         json_put_key(w, "tags");
- *         json_begin_arr(w);
+ *         json_add_int(w, "id", 42);
+ *         json_add_arr(w, "tags");
  *             json_put_str(w, "a");
  *             json_put_str(w, "b");
  *         json_end_arr(w);
@@ -200,10 +203,7 @@ void json_end_obj(json_writer *w);
 void json_begin_arr(json_writer *w);
 void json_end_arr(json_writer *w);
 
-/* Inside an object every value must be preceded by json_put_key(). */
-void json_put_key(json_writer *w, const char *key);
-void json_put_keyn(json_writer *w, const char *key, size_t len);
-
+/* Values. Use these in an array and at the top level. */
 void json_put_null(json_writer *w);
 void json_put_bool(json_writer *w, bool b);
 void json_put_int(json_writer *w, int64_t n);
@@ -219,6 +219,30 @@ void json_put_raw(json_writer *w, const char *s, size_t len);
 /* Append a parsed value, including its whole subtree. NULL is written as
  * null. */
 void json_put_val(json_writer *w, const json_val *v);
+
+/*
+ * Members of an object: the key and its value in one call. Keys are not
+ * checked for duplicates.
+ *
+ * json_add_obj() and json_add_arr() write the key and begin the container;
+ * end it with json_end_obj() or json_end_arr() as usual.
+ */
+void json_add_null(json_writer *w, const char *key);
+void json_add_bool(json_writer *w, const char *key, bool b);
+void json_add_int(json_writer *w, const char *key, int64_t n);
+void json_add_uint(json_writer *w, const char *key, uint64_t n);
+void json_add_real(json_writer *w, const char *key, double d);
+void json_add_str(json_writer *w, const char *key, const char *s);
+void json_add_strn(json_writer *w, const char *key, const char *s, size_t len);
+void json_add_raw(json_writer *w, const char *key, const char *s, size_t len);
+void json_add_val(json_writer *w, const char *key, const json_val *v);
+void json_add_obj(json_writer *w, const char *key);
+void json_add_arr(json_writer *w, const char *key);
+
+/* The key alone, for a key that is not NUL-terminated or a value written
+ * in several steps. The next call must write its value. */
+void json_put_key(json_writer *w, const char *key);
+void json_put_keyn(json_writer *w, const char *key, size_t len);
 
 /*
  * Result. json_writer_data() returns the NUL-terminated text and stores its

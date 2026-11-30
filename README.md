@@ -1,6 +1,6 @@
 # hijson
 
-A small JSON library for C: one header and one source file, about 1,700 lines together, with no dependency other than the standard library.
+A small JSON library for C: one header and one source file, about 1,800 lines together, with no dependency other than the standard library.
 
 Reading parses a text into an immutable tree of values and returns its root. Every value and every string belongs to the root and is released by a single `json_free()`. Writing goes through a `json_writer` that emits text directly, without building a tree first.
 
@@ -49,12 +49,9 @@ json_free(root);        /* `name` and `tag` are gone with it */
 json_writer *w = json_writer_new(0);    /* or JSON_WRITE_PRETTY */
 
 json_begin_obj(w);
-json_put_key(w, "id");
-json_put_int(w, 42);
-json_put_key(w, "price");
-json_put_real(w, 1.5);
-json_put_key(w, "tags");
-json_begin_arr(w);
+json_add_int(w, "id", 42);
+json_add_real(w, "price", 1.5);
+json_add_arr(w, "tags");
 json_put_str(w, "a");
 json_put_str(w, "b");
 json_end_arr(w);
@@ -68,6 +65,7 @@ if (out == NULL)
 json_writer_free(w);
 ```
 
+- **Two families of calls.** `json_put_xxx()` writes one value: an item of an array, or the top-level value. `json_add_xxx()` writes one member of an object, the key and its value together. `json_add_obj()` and `json_add_arr()` write the key and begin the container, which is closed by `json_end_obj()` or `json_end_arr()` as usual. `json_put_key()` writes a key alone, for the rare value that takes several steps.
 - **Errors stick.** A call in the wrong place (a value in an object without a key, an end that does not match), a string that is not UTF-8, a NaN, or running out of memory sets an error on the writer, and every later call does nothing. Only the result needs a check.
 - **The writer handles the syntax**: commas, quoting, escaping and indentation.
 - **`json_put_raw()` appends bytes as they are**, for a value that is already JSON, such as a decimal amount kept as text.
@@ -75,15 +73,13 @@ json_writer_free(w);
 
 ## Changing what was parsed
 
-Parsed values are immutable, and there is no function that sets or removes one. To change a JSON text, write a new one. `json_put_val()` copies a parsed value, with everything under it, into a writer, so each part that stays the same costs one line.
+Parsed values are immutable, and there is no function that sets or removes one. To change a JSON text, write a new one. `json_put_val()` and `json_add_val()` copy a parsed value, with everything under it, into a writer, so each part that stays the same costs one line.
 
 ```c
 /* reply with the id of the request, whatever its type */
 json_begin_obj(w);
-json_put_key(w, "id");
-json_put_val(w, json_obj_get(request, "id"));   /* null if there is none */
-json_put_key(w, "result");
-json_put_bool(w, true);
+json_add_val(w, "id", json_obj_get(request, "id"));     /* null if there is none */
+json_add_bool(w, "result", true);
 json_end_obj(w);
 ```
 
@@ -151,7 +147,8 @@ A failed parse returns NULL and fills in the `json_err` it was given: `code`, th
 | `json_object_get()`, `json_array_get()` | `json_obj_get()`, `json_arr_get()` |
 | `json_string_value()`, `json_integer_value()`, `json_real_value()` | `json_get_str()`, `json_get_int()`, `json_get_real()` |
 | `json_object_foreach`, `json_array_foreach` | `json_obj_foreach`, `json_arr_foreach` |
-| `json_object()`, `json_object_set_new()`, `json_array_append_new()` | `json_begin_obj()`, `json_put_key()`, `json_put_xxx()`, `json_end_obj()` |
+| `json_object()` ... `json_object_set_new()` | `json_begin_obj()`, `json_add_xxx()`, `json_end_obj()` |
+| `json_array()` ... `json_array_append_new()` | `json_begin_arr()`, `json_put_xxx()`, `json_end_arr()` |
 | `json_dumps()` | `json_writer_data()` |
 | `json_dump_file()` | `json_writer_to_file()` |
 | `json_deep_copy()` | `json_put_val()` |
@@ -191,7 +188,7 @@ make conformance SUITE=<dir>            # JSONTestSuite, <dir> is its test_parsi
 make fuzz CORPUS=<dir> ITER=1000000     # mutation fuzzing from the JSON files in <dir>
 ```
 
-- The unit tests cover every function, 392 checks in all.
+- The unit tests cover every function, 421 checks in all.
 - The out-of-memory tests fail each allocation of the parser and of the writer in turn, and check that the error is reported and nothing leaks.
 - Of [JSONTestSuite](https://github.com/nst/JSONTestSuite), all 95 files that must be accepted are accepted and all 188 that must be rejected are rejected.
 - `tests/fuzz.c` checks that the three ways to parse agree, and that whatever was parsed can be written and parses back to the same text. It works with libFuzzer, and has a mutator of its own for when libFuzzer is not available.
