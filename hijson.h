@@ -294,16 +294,25 @@ static inline const json_val *json_obj_val(const json_val *obj, size_t idx)
  *     size_t i; const char *k; const json_val *v;
  *     json_arr_foreach(arr, i, v) { ... }
  *     json_obj_foreach(obj, i, k, v) { ... }
+ *
+ * The array or object is evaluated once, so it can be an expression such
+ * as json_obj_get(root, "items").
  */
+#define JSON_CAT_(a, b) a##b
+#define JSON_CAT(a, b)  JSON_CAT_(a, b)
+#define JSON_ITER       JSON_CAT(json_iter_, __LINE__)  /* one name per loop */
+
 #define json_arr_foreach(arr, i, v)                                         \
-    for ((i) = 0;                                                           \
-         (i) < json_arr_size(arr) && ((v) = json_arr_get(arr, i), 1);       \
+    for (const json_val *JSON_ITER = ((i) = 0, (arr));                      \
+         (i) < json_arr_size(JSON_ITER) &&                                  \
+         ((v) = json_arr_get(JSON_ITER, i), 1);                             \
          (i)++)
 
 #define json_obj_foreach(obj, i, k, v)                                      \
-    for ((i) = 0;                                                           \
-         (i) < json_obj_size(obj) &&                                        \
-         ((k) = json_obj_key(obj, i), (v) = json_obj_val(obj, i), 1);       \
+    for (const json_val *JSON_ITER = ((i) = 0, (obj));                      \
+         (i) < json_obj_size(JSON_ITER) &&                                  \
+         ((k) = json_obj_key(JSON_ITER, i),                                 \
+          (v) = json_obj_val(JSON_ITER, i), 1);                             \
          (i)++)
 
 /* ------------------------------------------------------------------------

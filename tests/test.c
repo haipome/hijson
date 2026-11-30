@@ -419,6 +419,54 @@ static void test_containers(void)
     EXPECT_FAIL("/* c */ [1]", JSON_ERR_SYNTAX);
 }
 
+/* The loops evaluate their container once, and nest. */
+static int lookups;
+
+static const json_val *counted(const json_val *v)
+{
+    lookups++;
+    return v;
+}
+
+static void test_foreach(void)
+{
+    json_val *doc = parse("{\"rows\": [[1, 2, 3], [], [4, 5]], \"sums\": {\"a\": 6, \"b\": 9}}");
+    const json_val *row, *v;
+    const char *k;
+    size_t i, j;
+    int64_t sum = 0;
+    int n = 0;
+
+    lookups = 0;
+    json_arr_foreach(counted(json_obj_get(doc, "rows")), i, row) {
+        json_arr_foreach(counted(row), j, v) {
+            sum += json_get_int(v);
+            n++;
+        }
+    }
+    CHECK(lookups == 4 && n == 5 && sum == 15 && i == 3);
+
+    lookups = 0;
+    json_obj_foreach(counted(json_obj_get(doc, "sums")), i, k, v) {
+        sum += json_get_int(v) + k[0];
+        if (i == 0)
+            continue;       /* still moves on */
+        break;
+    }
+    CHECK(lookups == 1 && sum == 30 + 'a' + 'b' && i == 1);
+
+    /* nothing to walk: no pass through the body, the index is still set */
+    i = 7;
+    json_arr_foreach(counted(json_obj_get(doc, "none")), i, v)
+        n++;
+    CHECK(n == 5 && i == 0);
+    i = 7;
+    json_obj_foreach(json_obj_get(doc, "rows"), i, k, v)    /* an array is not an object */
+        n++;
+    CHECK(n == 5 && i == 0);
+    json_free(doc);
+}
+
 static void test_null_safety(void)
 {
     size_t i;
@@ -1786,6 +1834,7 @@ int main(void)
     test_numbers();
     test_strings();
     test_containers();
+    test_foreach();
     test_null_safety();
     test_type_mismatch();
     test_whitespace();
