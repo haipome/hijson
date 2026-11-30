@@ -71,8 +71,9 @@ int main(int argc, char **argv)
         doc = json_parse(text, len, 0, NULL);
 
         /* the three entry points must agree */
-        copy = malloc(len ? len : 1);
+        copy = malloc(len + 1);
         memcpy(copy, text, len);
+        copy[len] = '\0';
         inplace = json_parse_inplace(copy, len, 0, NULL);
         from_file = json_parse_file(argv[i], 0, NULL);
 

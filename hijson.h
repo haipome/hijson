@@ -47,7 +47,8 @@ enum {
     JSON_ERR_DEPTH,     /* nesting deeper than JSON_MAX_DEPTH */
     JSON_ERR_NUMBER,    /* number too large for a double, or NaN/Infinity
                            given to the writer */
-    JSON_ERR_USAGE,     /* writer: calls in an invalid order */
+    JSON_ERR_USAGE,     /* writer calls in an invalid order, or a buffer
+                           without its NUL given to json_parse_inplace() */
     JSON_ERR_NOSPACE    /* writer: the text does not fit in the buffer given
                            to json_writer_init_buf() */
 };
@@ -131,10 +132,12 @@ struct json_val {
  * exactly one value. `err` may be NULL. Returns the root value, or NULL on
  * error.
  *
- * json_parse()         copies the input, `data` is not needed afterwards.
+ * json_parse()          copies the input, `data` is not needed afterwards.
  * json_parse_inplace()  parses in place without copying: `data` is modified
- *                      and must outlive the root.
- * json_parse_file()    reads and parses a whole file.
+ *                       and must outlive the root. It has to end with a NUL
+ *                       that is not counted in `len`: data[len] == '\0'.
+ *                       The parser stops there instead of counting bytes.
+ * json_parse_file()     reads and parses a whole file.
  */
 json_val *json_parse(const char *data, size_t len, uint32_t flags, json_err *err);
 json_val *json_parse_inplace(char *data, size_t len, uint32_t flags, json_err *err);

@@ -41,7 +41,7 @@ json_free(root);        /* `name` and `tag` are gone with it */
 - **Arrays are indexed in O(1)** with `json_arr_size()` and `json_arr_get()`.
 - **Objects keep the order of their keys** and are searched linearly. When a key appears twice, `json_obj_get()` returns the first one. `json_obj_key()` and `json_obj_val()` reach a pair by position, and `json_obj_foreach` walks all of them.
 - **Strings are NUL-terminated UTF-8.** `json_get_len()` gives the length in bytes, which is needed for a string that contains `\u0000`.
-- **`json_parse()` copies the text.** `json_parse_inplace()` parses a buffer in place instead: it saves the copy, but it modifies the buffer, and the buffer has to outlive the root.
+- **`json_parse()` copies the text.** `json_parse_inplace()` parses a buffer in place instead and saves the copy. It modifies the buffer, the buffer has to outlive the root, and it has to end with a NUL that `len` does not count: `data[len] == '\0'`.
 
 ## Writing
 
@@ -141,7 +141,7 @@ A failed parse returns NULL and fills in the `json_err` it was given: `code`, th
 | `JSON_ERR_UTF8` | A string is not valid UTF-8. |
 | `JSON_ERR_DEPTH` | Arrays and objects are nested deeper than `JSON_MAX_DEPTH`. |
 | `JSON_ERR_NUMBER` | A number is too large for a double, or a NaN or an infinity was given to the writer. |
-| `JSON_ERR_USAGE` | The writer was called in an order that cannot produce JSON. |
+| `JSON_ERR_USAGE` | The writer was called in an order that cannot produce JSON, or `json_parse_inplace()` was given a buffer that does not end with a NUL. |
 | `JSON_ERR_NOSPACE` | The text does not fit in the buffer given to `json_writer_init_buf()`. |
 
 ## Things to know
@@ -184,10 +184,10 @@ Throughput in MB/s, as parse / write. Parsing includes freeing the result; writi
 
 | File | hijson | jansson 2.14 | jansson master | yyjson |
 |------|--------|--------------|----------------|--------|
-| twitter.json (mostly strings) | 1038 / 1040 | 85 / 228 | 88 / 251 | 3272 / 4322 |
-| citm_catalog.json (mostly structure) | 1510 / 829 | 115 / 115 | 119 / 116 | 3221 / 3008 |
-| a list of 60,000 trades with short decimals | 576 / 351 | 38 / 77 | 38 / 146 | 1100 / 937 |
-| canada.json (coordinates of 15 to 17 digits) | 196 / 84 | 56 / 58 | 47 / 139 | 1112 / 1003 |
+| twitter.json (mostly strings) | 1347 / 1338 | 85 / 243 | 81 / 237 | 3254 / 4592 |
+| citm_catalog.json (mostly structure) | 1651 / 861 | 125 / 119 | 112 / 115 | 3198 / 2976 |
+| a list of 60,000 trades with short decimals | 611 / 358 | 44 / 80 | 34 / 139 | 1107 / 943 |
+| canada.json (coordinates of 15 to 17 digits) | 204 / 87 | 57 / 59 | 43 / 140 | 1124 / 1006 |
 
 Measured in December 2026 with gcc 13 at `-O2` on one virtual machine (Xeon, 2.3 GHz), taking the best run of each; results moved by about 15% between runs. The benchmark program is not part of this repository.
 
@@ -212,7 +212,7 @@ make conformance SUITE=<dir>            # JSONTestSuite, <dir> is its test_parsi
 make fuzz CORPUS=<dir> ITER=1000000     # mutation fuzzing from the JSON files in <dir>
 ```
 
-- The unit tests cover every function, 672 checks in all.
+- The unit tests cover every function, 676 checks in all.
 - The out-of-memory tests fail each allocation of the parser and of the writer in turn, and check that the error is reported and nothing leaks.
 - Of [JSONTestSuite](https://github.com/nst/JSONTestSuite), all 95 files that must be accepted are accepted and all 188 that must be rejected are rejected.
 - `tests/fuzz.c` checks that the three ways to parse agree, and that whatever was parsed can be written and parses back to the same text. It works with libFuzzer, and has a mutator of its own for when libFuzzer is not available.

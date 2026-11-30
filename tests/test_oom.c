@@ -97,15 +97,16 @@ static char scratch[1 << 16];
 static json_val *parse_inplace(const char *text, size_t len, json_err *err)
 {
     memcpy(scratch, text, len);
+    scratch[len] = '\0';
     return json_parse_inplace(scratch, len, 0, err);
 }
 
-/* a raw number that fills the in-place buffer needs its own copy */
+/* a raw number that is the whole text */
 static json_val *parse_inplace_raw_number(const char *text, size_t len, json_err *err)
 {
     (void)text;
     (void)len;
-    memcpy(scratch, "123.456", 7);
+    memcpy(scratch, "123.456", 8);
     return json_parse_inplace(scratch, 7, JSON_PARSE_NUM_RAW, err);
 }
 

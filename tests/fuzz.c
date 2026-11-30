@@ -135,9 +135,10 @@ static void check_stable(const json_val *doc, uint32_t pflags)
 
 static void fuzz_parser(const uint8_t *data, size_t size)
 {
-    /* exact-size copies, so that reading one byte too far is caught */
-    char *a = malloc(size ? size : 1);
-    char *b = malloc(size ? size : 1);
+    /* copies that stop right after the terminating NUL, so that reading
+     * past it is caught */
+    char *a = malloc(size + 1);
+    char *b = malloc(size + 1);
     json_err err, err_raw, err_copy;
     json_val *doc, *raw, *copy;
     size_t i;
@@ -147,6 +148,7 @@ static void fuzz_parser(const uint8_t *data, size_t size)
         if (memcmp(data + i, "\\u0000", 6) == 0)
             nul_in_keys = true;
     }
+    a[size] = b[size] = '\0';
     memcpy(a, data, size);
     memcpy(b, data, size);
     doc = json_parse_inplace(a, size, 0, &err);

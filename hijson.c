@@ -94,34 +94,38 @@ static const double powers_of_ten[] = {
  * Decode the multi-byte UTF-8 sequence at `s`. Returns its length (2 to 4)
  * and stores the code point in `cp` unless it is NULL. Returns 0 if the
  * sequence is truncated, overlong, a surrogate or above U+10FFFF.
+ *
+ * A continuation byte is 10xxxxxx, so after ^ 0x80 it is below 0x40.
  */
-static int utf8_decode(const char *s, const char *end, uint32_t *cp)
+static inline int utf8_decode(const char *s, const char *end, uint32_t *cp)
 {
     const unsigned char *p = (const unsigned char *)s;
+    size_t left = (size_t)(end - s);
     uint32_t c = p[0];
-    int i, n;
+    uint32_t b1, b2, b3;
+    int n;
 
-    if (c < 0xc2)
-        return 0;
-    else if (c < 0xe0)
-        n = 2, c &= 0x1f;
-    else if (c < 0xf0)
-        n = 3, c &= 0x0f;
-    else if (c < 0xf5)
-        n = 4, c &= 0x07;
-    else
-        return 0;
-
-    if (end - s < n)
-        return 0;
-    for (i = 1; i < n; i++) {
-        if ((p[i] & 0xc0) != 0x80)
+    if (c >= 0xe0 && c < 0xf0 && left >= 3) {
+        b1 = p[1] ^ 0x80, b2 = p[2] ^ 0x80;
+        c = (c & 0x0f) << 12 | b1 << 6 | b2;
+        if ((b1 | b2) >= 0x40 || c < 0x800 || (c >= 0xd800 && c <= 0xdfff))
             return 0;
-        c = c << 6 | (p[i] & 0x3f);
-    }
-    if ((n == 3 && c < 0x800) || (n == 4 && c < 0x10000) || c > 0x10ffff ||
-        (c >= 0xd800 && c <= 0xdfff))
+        n = 3;
+    } else if (c >= 0xc2 && c < 0xe0 && left >= 2) {
+        b1 = p[1] ^ 0x80;
+        c = (c & 0x1f) << 6 | b1;
+        if (b1 >= 0x40)
+            return 0;
+        n = 2;
+    } else if (c >= 0xf0 && c < 0xf5 && left >= 4) {
+        b1 = p[1] ^ 0x80, b2 = p[2] ^ 0x80, b3 = p[3] ^ 0x80;
+        c = (c & 0x07) << 18 | b1 << 12 | b2 << 6 | b3;
+        if ((b1 | b2 | b3) >= 0x40 || c < 0x10000 || c > 0x10ffff)
+            return 0;
+        n = 4;
+    } else {
         return 0;
+    }
 
     if (cp != NULL)
         *cp = c;
@@ -158,6 +162,12 @@ static int utf8_encode(char *d, uint32_t cp)
  * A recursive descent parser. The text is modified in place: strings are
  * unescaped and NUL-terminated where they stand, so a string value is just
  * a pointer into the text.
+ *
+ * The byte after the text is always NUL: json_parse() puts it there and
+ * json_parse_inplace() requires it. The grammar accepts a NUL nowhere, so
+ * the loops that scan the text stop there by themselves and do not compare
+ * against the end. `end` only tells the end of the input from a NUL inside
+ * it, and bounds the few places that look several bytes ahead.
  *
  * Finished values are pushed on a stack. When a container closes, its
  * children are moved from the stack to the arena, where they stay together.
@@ -208,25 +218,22 @@ static bool fail_unexpected(parser *ps, const char *msg)
     return fail(ps, JSON_ERR_SYNTAX, msg);
 }
 
-/* The current character, or 0 at the end of input. */
+/* The current character. At the end of input it is the terminating NUL. */
 static char peek(const parser *ps)
 {
-    return ps->cur < ps->end ? *ps->cur : '\0';
+    return *ps->cur;
 }
 
 static void skip_ws_slow(parser *ps)
 {
     char *p = ps->cur;
-    char *end = ps->end;
 
     for (;;) {
-        while (end - p >= 8 && memcmp(p, "        ", 8) == 0)
+        while (ps->end - p >= 8 && memcmp(p, "        ", 8) == 0)
             p += 8;     /* indentation */
-        while (p < end && *p == ' ')
+        while (*p == ' ')
             p++;
-        if (p == end) {
-            break;
-        } else if (*p == '\n') {
+        if (*p == '\n') {
             ps->line++;
             ps->line_start = ++p;
         } else if (*p == '\t' || *p == '\r') {
@@ -241,7 +248,7 @@ static void skip_ws_slow(parser *ps)
 /* Skip whitespace. Most calls find none, and those are kept short. */
 static inline void skip_ws(parser *ps)
 {
-    if (ps->cur < ps->end && (unsigned char)*ps->cur <= ' ')
+    if ((unsigned char)*ps->cur <= ' ')
         skip_ws_slow(ps);
 }
 
@@ -379,7 +386,7 @@ static bool parse_string(parser *ps, json_val *out)
         unsigned char c;
         int n;
 
-        while (p < ps->end && !special[(unsigned char)*p])
+        while (!special[(unsigned char)*p])
             p++;
         if (d != NULL) {
             memmove(d, run, (size_t)(p - run));
@@ -447,7 +454,6 @@ static bool parse_number(parser *ps, json_val *out)
 {
     char *start = ps->cur;
     char *p = start;
-    char *end = ps->end;
     bool neg = false;
     bool integer = true;
     bool exact = true;      /* `mant` holds every digit seen so far */
@@ -469,37 +475,37 @@ static bool parse_number(parser *ps, json_val *out)
         neg = true;
         p++;
     }
-    if (p == end || !is_digit(*p))
+    if (!is_digit(*p))
         return fail_at(ps, p, JSON_ERR_SYNTAX, "invalid number");
     if (*p == '0') {
         p++;
-        if (p < end && is_digit(*p))
+        if (is_digit(*p))
             return fail_at(ps, p, JSON_ERR_SYNTAX, "leading zero in number");
     } else {
-        for (; p < end && is_digit(*p); p++)
+        for (; is_digit(*p); p++)
             ADD_DIGIT(*p);
     }
-    if (p < end && *p == '.') {
+    if (*p == '.') {
         integer = false;
         p++;
-        if (p == end || !is_digit(*p))
+        if (!is_digit(*p))
             return fail_at(ps, p, JSON_ERR_SYNTAX, "invalid number");
-        for (; p < end && is_digit(*p); p++) {
+        for (; is_digit(*p); p++) {
             ADD_DIGIT(*p);
             scale--;
         }
     }
-    if (p < end && (*p == 'e' || *p == 'E')) {
+    if (*p == 'e' || *p == 'E') {
         bool exp_neg = false;
         int exp = 0;
 
         integer = false;
         p++;
-        if (p < end && (*p == '+' || *p == '-'))
+        if (*p == '+' || *p == '-')
             exp_neg = *p++ == '-';
-        if (p == end || !is_digit(*p))
+        if (!is_digit(*p))
             return fail_at(ps, p, JSON_ERR_SYNTAX, "invalid number");
-        for (; p < end && is_digit(*p); p++) {
+        for (; is_digit(*p); p++) {
             if (exp < 100000)
                 exp = exp * 10 + (*p - '0');
         }
@@ -676,25 +682,10 @@ static json_doc *doc_new(parser *ps, const json_val *root, char *text, bool own)
     doc->vals = ps->arena;
     doc->text = own ? text : NULL;
 
-    /* A raw number at the top level has no delimiter after it. An owned
-     * text always has one spare byte at the end; an in-place buffer filled
-     * to its last byte has not, so the number is copied. */
-    if (ps->term != NULL) {
-        if (ps->term < ps->end || own) {
-            *ps->term = '\0';
-        } else {
-            size_t n = len_of(root);
-            doc->text = JSON_MALLOC(n + 1);
-            if (doc->text == NULL) {
-                JSON_FREE(doc);
-                fail(ps, JSON_ERR_NOMEM, "out of memory");
-                return NULL;
-            }
-            memcpy(doc->text, root->u.str, n);
-            doc->text[n] = '\0';
-            doc->root.u.str = doc->text;
-        }
-    }
+    /* A raw number at the top level is followed by whitespace, where its
+     * NUL goes now, or by the NUL that ends the text. */
+    if (ps->term != NULL && ps->term < ps->end)
+        *ps->term = '\0';
 
     /* The arena no longer moves: turn child indexes into pointers. */
     for (i = 0; i <= ps->arena_len; i++) {
@@ -718,9 +709,9 @@ static void set_err(json_err *err, int code, const char *msg, size_t pos, size_t
 }
 
 /*
- * Parse `len` bytes at `text`, modifying them. If `own` is set the text was
- * allocated with JSON_MALLOC, has one spare byte after `len`, and is freed
- * here on failure or by json_free() later.
+ * Parse `len` bytes at `text`, modifying them. text[len] must be NUL. If
+ * `own` is set the text was allocated with JSON_MALLOC, and is freed here
+ * on failure or by json_free() later.
  */
 static json_val *doc_parse(char *text, size_t len, uint32_t flags, json_err *err, bool own)
 {
@@ -766,11 +757,16 @@ json_val *json_parse(const char *data, size_t len, uint32_t flags, json_err *err
     }
     if (len > 0)
         memcpy(text, data, len);
+    text[len] = '\0';
     return doc_parse(text, len, flags, err, true);
 }
 
 json_val *json_parse_inplace(char *data, size_t len, uint32_t flags, json_err *err)
 {
+    if (data == NULL || data[len] != '\0') {
+        set_err(err, JSON_ERR_USAGE, "the buffer must end with a NUL at data[len]", 0, 0, 0);
+        return NULL;
+    }
     return doc_parse(data, len, flags, err, false);
 }
 
@@ -787,7 +783,7 @@ json_val *json_parse_file(const char *path, uint32_t flags, json_err *err)
         return NULL;
     }
     do {
-        if (cap - len < 2) {    /* always keep one spare byte */
+        if (cap - len < 2) {    /* always keep room for the NUL */
             char *p;
 
             cap = cap ? cap * 2 : 4096;
@@ -806,6 +802,7 @@ json_val *json_parse_file(const char *path, uint32_t flags, json_err *err)
         goto fail;
     }
     fclose(fp);
+    text[len] = '\0';
     return doc_parse(text, len, flags, err, true);
 
 fail:

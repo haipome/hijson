@@ -466,8 +466,8 @@ static void test_type_mismatch(void)
     json_free(doc);
 }
 
-/* Runs of spaces of every length, in exact-size buffers so that reading
- * past the end would be caught. */
+/* Runs of spaces of every length, in buffers that stop right after the
+ * terminating NUL, so that reading past it would be caught. */
 static void test_whitespace(void)
 {
     char *buf = malloc(256);
@@ -490,8 +490,9 @@ static void test_whitespace(void)
         }
         len = (size_t)(p - buf);
 
-        p = malloc(len ? len : 1);
+        p = malloc(len + 1);
         memcpy(p, buf, len);
+        p[len] = '\0';
         root = json_parse_inplace(p, len, 0, &err);
         CHECK(root != NULL && json_arr_size(root) == 2);
         CHECK(json_get_int(json_arr_get(root, 0)) == 1 && json_get_int(json_arr_get(root, 1)) == 2);
@@ -499,8 +500,9 @@ static void test_whitespace(void)
         free(p);
 
         /* the same with nothing but spaces: must fail at the very end */
-        p = malloc(n ? n : 1);
+        p = malloc(n + 1);
         memset(p, ' ', n);
+        p[n] = '\0';
         root = json_parse_inplace(p, n, 0, &err);
         CHECK(root == NULL && err.pos == n && err.line == 1 && err.col == n + 1);
         free(p);
@@ -680,17 +682,18 @@ static void test_raw_numbers(void)
     CHECK_STR(json_get_str(doc), "12.50");
     json_free(doc);
 
-    memcpy(buf, "12.50 xx", 8);
+    memcpy(buf, "12.50 \0x", 8);
     doc = json_parse_inplace(buf, 6, JSON_PARSE_NUM_RAW, NULL);
     CHECK_STR(json_get_str(doc), "12.50");
     CHECK(json_get_str(doc) == buf);
     json_free(doc);
 
-    memcpy(buf, "12.50xxx", 8);     /* fills the buffer: must not write buf[5] */
+    /* the number ends the text: its NUL is the one of the buffer */
+    memcpy(buf, "12.50\0xx", 8);
     doc = json_parse_inplace(buf, 5, JSON_PARSE_NUM_RAW, NULL);
     CHECK_STR(json_get_str(doc), "12.50");
-    CHECK(json_get_len(doc) == 5);
-    CHECK(memcmp(buf, "12.50xxx", 8) == 0);
+    CHECK(json_get_len(doc) == 5 && json_get_str(doc) == buf);
+    CHECK(memcmp(buf, "12.50\0xx", 8) == 0);
     json_free(doc);
 
     doc = json_parse("[1.5, 01]", 9, JSON_PARSE_NUM_RAW, NULL);
@@ -703,12 +706,12 @@ static void test_inplace(void)
 {
     const char *text = "{\"k\\n\": [\"v\\u4e2d\", 1.5, {\"n\": null}], \"s\": \"plain\"}";
     size_t len = strlen(text);
-    char *buf = malloc(len);    /* exact size, no terminator */
+    char *buf = malloc(len + 1);    /* nothing after the terminating NUL */
     json_err err;
     json_val *doc;
     const json_val *root, *s;
 
-    memcpy(buf, text, len);
+    memcpy(buf, text, len + 1);
     doc = json_parse_inplace(buf, len, 0, &err);
     root = doc;
     CHECK(doc != NULL);
@@ -720,13 +723,28 @@ static void test_inplace(void)
     CHECK(json_get_str(s) >= buf && json_get_str(s) < buf + len);   /* points into buf */
     json_free(doc);
 
-    memcpy(buf, text, len);
+    memcpy(buf, text, len + 1);
+    buf[len - 1] = '\0';
     doc = json_parse_inplace(buf, len - 1, 0, &err);     /* truncated */
-    CHECK(doc == NULL && err.code == JSON_ERR_SYNTAX);
+    CHECK(doc == NULL && err.code == JSON_ERR_SYNTAX && err.pos == len - 1);
+
+    /* the buffer has to end with a NUL at data[len] */
+    memcpy(buf, text, len + 1);
+    doc = json_parse_inplace(buf, len - 1, 0, &err);
+    CHECK(doc == NULL && err.code == JSON_ERR_USAGE && err.msg != NULL);
+    CHECK(memcmp(buf, text, len + 1) == 0);     /* and was not touched */
+    doc = json_parse_inplace(NULL, 0, 0, &err);
+    CHECK(doc == NULL && err.code == JSON_ERR_USAGE);
     free(buf);
 
-    doc = json_parse_inplace(NULL, 0, 0, &err);
-    CHECK(doc == NULL && err.code == JSON_ERR_SYNTAX);
+    /* empty, and a NUL inside the text */
+    buf = calloc(8, 1);
+    doc = json_parse_inplace(buf, 0, 0, &err);
+    CHECK(doc == NULL && err.code == JSON_ERR_SYNTAX && err.pos == 0);
+    memcpy(buf, "[1,\0 2]", 8);
+    doc = json_parse_inplace(buf, 7, 0, &err);
+    CHECK(doc == NULL && err.code == JSON_ERR_SYNTAX && err.pos == 3);
+    free(buf);
 }
 
 static void test_writer_basic(void)
