@@ -1,0 +1,48 @@
+# hijson needs no build system: copy hijson.h and hijson.c into your project.
+# This Makefile only builds and runs the tests.
+
+CC     ?= cc
+CFLAGS ?= -std=c99 -O1 -g -Wall -Wextra -pedantic
+SAN    ?= -fsanitize=address,undefined -fno-sanitize-recover=all
+
+.PHONY: test conformance fuzz clean
+
+# Unit tests and out-of-memory tests.
+test: build/test build/test_oom
+	./build/test
+	./build/test_oom
+
+# Standard conformance. Needs https://github.com/nst/JSONTestSuite:
+#     make conformance SUITE=/path/to/JSONTestSuite/test_parsing
+conformance: build/jcheck
+	@test -n "$(SUITE)" || { echo "usage: make conformance SUITE=<dir>"; exit 2; }
+	@./build/jcheck $(SUITE)/*.json > build/conformance.txt
+	@if grep -E '^(n .*/y_|y .*/n_|[!?] )' build/conformance.txt; then exit 1; fi
+	@echo "every y_ file accepted, every n_ file rejected, all output stable"
+
+# Mutation fuzzing with the built-in driver:
+#     make fuzz CORPUS=/path/to/json/files [ITER=1000000] [SEED=1]
+ITER ?= 1000000
+SEED ?= 1
+fuzz: build/fuzz
+	@test -n "$(CORPUS)" || { echo "usage: make fuzz CORPUS=<dir>"; exit 2; }
+	./build/fuzz $(ITER) $(SEED) $(CORPUS)/*
+
+build/test: hijson.c hijson.h tests/test.c
+	@mkdir -p build
+	$(CC) $(CFLAGS) $(SAN) -I. hijson.c tests/test.c -o $@
+
+build/test_oom: hijson.c hijson.h tests/test_oom.c
+	@mkdir -p build
+	$(CC) $(CFLAGS) $(SAN) -I. tests/test_oom.c -o $@
+
+build/jcheck: hijson.c hijson.h tests/jcheck.c
+	@mkdir -p build
+	$(CC) $(CFLAGS) $(SAN) -I. hijson.c tests/jcheck.c -o $@
+
+build/fuzz: hijson.c hijson.h tests/fuzz.c
+	@mkdir -p build
+	$(CC) $(CFLAGS) $(SAN) -DFUZZ_STANDALONE -I. hijson.c tests/fuzz.c -o $@
+
+clean:
+	rm -rf build
