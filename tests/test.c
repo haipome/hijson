@@ -785,6 +785,17 @@ static void test_write_back(void)
     CHECK(json_is_str(json_obj_get(copy, "plain")) && json_get_type(json_obj_val(copy, 1)) == JSON_TYPE_STR);
     CHECK(json_get_len(json_obj_get(copy, "plain")) == 3 && json_get_len(json_obj_val(copy, 1)) == 8);
 
+    /* A string with nothing to unescape is marked, and written back without
+     * a second look, whichever way the text was parsed. Keys too. */
+    CHECK((json_obj_get(copy, "plain")->tag & JSON_TAG_PLAIN) != 0);
+    CHECK((json_obj_get(inplace, "plain")->tag & JSON_TAG_PLAIN) != 0);
+    CHECK((json_obj_val(copy, 1)->tag & JSON_TAG_PLAIN) != 0);         /* outside ASCII */
+    CHECK((json_obj_val(inplace, 1)->tag & JSON_TAG_PLAIN) != 0);
+    CHECK(((json_obj_val(inplace, 0) - 1)->tag & JSON_TAG_PLAIN) != 0);
+    CHECK((json_obj_get(copy, "u")->tag & JSON_TAG_PLAIN) == 0);        /* had an escape */
+    CHECK((json_obj_get(inplace, "u")->tag & JSON_TAG_PLAIN) == 0);
+    CHECK(((json_obj_val(inplace, 2) - 1)->tag & JSON_TAG_PLAIN) == 0);
+
     json_writer_init(&w, 0);
     json_put_val(&w, copy);
     CHECK_STR(text_of(&w), want);

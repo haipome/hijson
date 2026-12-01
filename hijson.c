@@ -206,7 +206,6 @@ typedef struct parser {
     uint32_t    flags;
     int         depth;
     char       *term;       /* where the NUL of the last raw number belongs */
-    unsigned    plain;      /* JSON_TAG_PLAIN if strings may be marked, or 0 */
     json_val   *stack;
     json_val   *stack_first;    /* where the stack started, not to be freed */
     size_t      stack_len;
@@ -481,7 +480,7 @@ static bool parse_string_slow(parser *ps, char *start, char *p, json_val *out)
 
     if (d == NULL) {
         d = p;
-        out->tag = make_tag(JSON_TYPE_STR | ps->plain, (size_t)(d - start));
+        out->tag = make_tag(JSON_TYPE_STR | JSON_TAG_PLAIN, (size_t)(d - start));
     } else {
         out->tag = make_tag(JSON_TYPE_STR, (size_t)(d - start));
     }
@@ -502,7 +501,7 @@ static bool parse_string(parser *ps, json_val *out)
     if (*p != '"')
         return parse_string_slow(ps, start, p, out);
     *p = '\0';
-    out->tag = make_tag(JSON_TYPE_STR | ps->plain, (size_t)(p - start));
+    out->tag = make_tag(JSON_TYPE_STR | JSON_TAG_PLAIN, (size_t)(p - start));
     out->u.str = start;
     ps->cur = p + 1;
     return true;
@@ -929,8 +928,6 @@ static json_val *doc_parse(json_doc *doc, char *text, size_t len, uint32_t flags
     ps.end = text + len;
     ps.line = 1;
     ps.flags = flags;
-    if (text == (char *)(doc + 1))
-        ps.plain = JSON_TAG_PLAIN;      /* the text is ours, nobody else changes it */
 
     skip_ws(&ps);
     ok = parse_value(&ps, &doc->root);
@@ -1354,7 +1351,8 @@ static void w_cstring(json_writer *w, const char *s)
 /*
  * Write a string that came from the parser. One that is marked plain is
  * valid UTF-8 and had nothing to unescape, so it has nothing to escape
- * either, and is copied as it is.
+ * either, and is copied as it is. This holds for a buffer parsed in place
+ * as well, which its owner leaves alone until json_free().
  */
 static void w_parsed_string(json_writer *w, const json_val *v)
 {

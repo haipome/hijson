@@ -140,7 +140,8 @@ struct json_val {
  * json_parse()          copies the input, `data` is not needed afterwards.
  * json_parse_inplace()  parses in place without copying: `data` is modified
  *                       and then belongs to the values. Until json_free()
- *                       it has to stay where it is and must not be changed.
+ *                       it has to stay where it is and must not be changed:
+ *                       what the parser checked is not checked again.
  *                       It has to end with a NUL that is not counted in
  *                       `len`: data[len] == '\0'. The parser stops there
  *                       instead of counting bytes.

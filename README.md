@@ -226,7 +226,7 @@ For large texts, throughput in MB/s, as parse / write back. Parsing includes fre
 
 `make bench FILES="a.json b.json"` measures hijson on files of your own.
 
-Writing back is not the same work as building a text from fields. A parsed value is in order by construction, so it is written without the checks on the order of calls. A string found by `json_parse()` or `json_parse_file()` is also known to need no escaping, and is copied as it is. With `json_parse_inplace()` the text belongs to the caller, so its strings are checked again when they are written.
+Writing back is not the same work as building a text from fields. A parsed value is in order by construction, so it is written without the checks on the order of calls. A string that had nothing to unescape is also known to need no escaping, and is copied as it is. This is one reason why a buffer parsed in place must not be changed before `json_free()`.
 
 Looking a key up takes 12 ns in an object of 8 keys, 18 ns with 32 keys and 25 ns with 64. Above that the index takes over: 12 ns with 128 keys, 13 ns with 1,024 and 26 ns with 16,384, where a search key by key would take thousands. The index costs a fifth more time when such an object is parsed, and earns it back from about ten lookups in the same object: parsing an object of 1,024 keys and looking up 64 of them takes 32 microseconds with the index and 65 without, looking up one takes 30 and 25.
 
@@ -252,7 +252,7 @@ make fuzz CORPUS=<dir> ITER=1000000     # mutation fuzzing from the JSON files i
 make bench                              # timings, see Performance
 ```
 
-- The unit tests cover every function, 1595 checks in all. They run a second time with an index on every object, however small. Reals are also read and written under two locales that `make test` builds for the purpose: one with a decimal comma, one whose decimal point is two bytes long.
+- The unit tests cover every function, 1603 checks in all. They run a second time with an index on every object, however small. Reals are also read and written under two locales that `make test` builds for the purpose: one with a decimal comma, one whose decimal point is two bytes long.
 - `tests/test_index.c` reaches inside `hijson.c` for what cannot be seen from outside: which objects have an index, and that keys made to collide lose it and are still found.
 - The out-of-memory tests fail each allocation of the parser and of the writer in turn, and check that the error is reported and nothing leaks.
 - Of [JSONTestSuite](https://github.com/nst/JSONTestSuite), all 95 files that must be accepted are accepted and all 188 that must be rejected are rejected.
