@@ -156,7 +156,7 @@ static void config_file(const char *path)
     json_end_obj(w);
 
     /* One check covers every call above: errors stick to the writer. */
-    if (json_writer_to_file(w, path) != 0) {
+    if (json_writer_to_file(w, path) < 0) {
         printf("cannot write %s (writer error %d)\n", path, json_writer_error(w));
         json_writer_free(w);
         return;
@@ -172,7 +172,7 @@ static void config_file(const char *path)
 
     /* A member is read and checked in one call. One that is missing, or of
      * another type, leaves the variable as it was. */
-    if (!json_obj_get_str(root, "listen", &listen))
+    if (json_obj_get_str(root, "listen", &listen) < 0)
         printf("%s: \"listen\" is required\n", path);
     json_obj_get_int(root, "workers", &workers);
     json_obj_get_int(root, "backlog", &backlog);    /* not in the file: stays 128 */

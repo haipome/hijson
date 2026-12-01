@@ -50,12 +50,12 @@ To read a member of an object and check it in the same call:
 int64_t id;
 int64_t limit = 100;
 
-if (!json_obj_get_int(request, "id", &id))      /* required */
+if (json_obj_get_int(request, "id", &id) < 0)   /* required */
     return bad_request("id must be an integer");
 json_obj_get_int(request, "limit", &limit);     /* optional, 100 if there is none */
 ```
 
-`json_obj_get_bool()`, `json_obj_get_int()`, `json_obj_get_uint()`, `json_obj_get_real()` and `json_obj_get_str()` return true and store the value when the object has the key and its value has that type. Otherwise they return false and leave the variable as it was.
+`json_obj_get_bool()`, `json_obj_get_int()`, `json_obj_get_uint()`, `json_obj_get_real()` and `json_obj_get_str()` return 0 and store the value when the object has the key and its value has that type. Otherwise they return -1 and leave the variable as it was.
 
 ## Writing
 
@@ -137,7 +137,7 @@ With the flag `JSON_PARSE_NUM_RAW` numbers are not converted at all. `json_is_nu
 ```c
 json_val *root = json_parse_file("config.json", 0, &err);
 
-if (json_writer_to_file(w, "config.json") != 0)
+if (json_writer_to_file(w, "config.json") < 0)
     fprintf(stderr, "cannot write config.json\n");
 ```
 
@@ -145,7 +145,7 @@ Both read or write the whole file at once.
 
 ## Errors
 
-A failed parse returns NULL and fills in the `json_err` it was given: `code`, the byte offset `pos`, `line` and `col` (both starting at 1), and `msg`, a short text in English. A writer reports its error through `json_writer_error()`.
+A failed parse returns NULL and fills in the `json_err` it was given: `code`, the byte offset `pos`, `line` and `col` (both starting at 1), and `msg`, a short text in English. A writer reports its error through `json_writer_error()`. The functions that return an `int` to say whether they succeeded, `json_obj_get_xxx()` and `json_writer_to_file()`, return 0 on success and -1 on failure.
 
 | Code | Meaning |
 |------|---------|
