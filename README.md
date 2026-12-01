@@ -1,10 +1,10 @@
 # hijson
 
-A small JSON library for C: one header and one source file, about 3,000 lines together, with no dependency other than the standard library.
+A small JSON library for C with a clean, elegant API and high performance in ordinary use. It is one header and one source file, about 3,000 lines together, with no dependency other than the standard library.
 
 Reading parses a text into an immutable tree of values and returns its root. Every value and every string belongs to the root and is released by a single `json_free()`. Writing goes through a `json_writer` that emits text directly, without building a tree first.
 
-The API is in the style of jansson, with every name starting with `json_`. On the messages a server exchanges it is about twenty times faster than jansson and about as fast as yyjson: a small message is parsed with a single allocation instead of one per value, and a message is written without building a tree at all. On large files yyjson, which is seven times the size, is still 1.1 to 2 times faster, and 6 to 10 times where the numbers are reals of 15 to 17 digits.
+The API is in the style of jansson, with every name starting with `json_`. Ordinary use is the messages a server exchanges: on those it is about twenty times faster than jansson and about as fast as yyjson: a small message is parsed with a single allocation instead of one per value, and a message is written without building a tree at all. On large files yyjson, which is seven times the size, is still 1.1 to 2 times faster, and 6 to 10 times where the numbers are reals of 15 to 17 digits.
 
 The parser is strict. It accepts RFC 8259 JSON in UTF-8 and nothing else.
 
