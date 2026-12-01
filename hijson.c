@@ -301,17 +301,20 @@ static inline bool push(parser *ps, const json_val *v)
 }
 
 /*
- * Room for `n` values that stay together. Each new block is twice as large
- * as the last one. A container too large even for that gets a block of its
- * own size, which does not count in the doubling.
+ * Room for `n` values that stay together. The first block takes 1 KB with
+ * its header, which is small enough for the per-thread cache of glibc's
+ * malloc(), and each new block is twice as large as the last one. A
+ * container too large even for that gets a block of its own size, which
+ * does not count in the doubling.
  */
 static json_val *alloc_vals(parser *ps, size_t n)
 {
+    enum { FIRST = (1024 - sizeof(json_block)) / sizeof(json_val) };
     json_block *b = ps->block;
     json_val *vals;
 
     if (b == NULL || b->cap - ps->block_len < n) {
-        size_t cap = ps->block_cap ? ps->block_cap * 2 : 64;
+        size_t cap = ps->block_cap ? ps->block_cap * 2 : FIRST;
 
         if (n > cap)
             cap = n;
@@ -665,6 +668,12 @@ static bool close_container(parser *ps, size_t base, json_type type, json_val *o
     return true;
 }
 
+/* A value inside a container. Most are strings, which skip the switch. */
+static inline bool parse_item(parser *ps, json_val *out)
+{
+    return peek(ps) == '"' ? parse_string(ps, out) : parse_value(ps, out);
+}
+
 static bool parse_array(parser *ps, json_val *out)
 {
     size_t base = ps->stack_len;
@@ -680,7 +689,7 @@ static bool parse_array(parser *ps, json_val *out)
         return close_container(ps, base, JSON_TYPE_ARR, out);
     }
     for (;;) {
-        if (!parse_value(ps, &v) || !push(ps, &v))
+        if (!parse_item(ps, &v) || !push(ps, &v))
             return false;
         skip_ws(ps);
         c = peek(ps);
@@ -719,7 +728,7 @@ static bool parse_object(parser *ps, json_val *out)
             return fail_unexpected(ps, "expected ':'");
         ps->cur++;
         skip_ws(ps);
-        if (!parse_value(ps, &v) || !push(ps, &v))
+        if (!parse_item(ps, &v) || !push(ps, &v))
             return false;
         skip_ws(ps);
         c = peek(ps);
