@@ -63,23 +63,24 @@ The same exists for an item of an array, by position: `json_arr_get_bool()`, `js
 ## Writing
 
 ```c
-json_writer *w = json_writer_new(0);    /* or JSON_WRITE_PRETTY */
+json_writer w;
 
-json_begin_obj(w);
-json_add_int(w, "id", 42);
-json_add_real(w, "price", 1.5);
-json_add_arr(w, "tags");
-json_put_str(w, "a");
-json_put_str(w, "b");
-json_end_arr(w);
-json_end_obj(w);
+json_writer_init(&w, 0);                /* or JSON_WRITE_PRETTY */
+json_begin_obj(&w);
+json_add_int(&w, "id", 42);
+json_add_real(&w, "price", 1.5);
+json_add_arr(&w, "tags");
+json_put_str(&w, "a");
+json_put_str(&w, "b");
+json_end_arr(&w);
+json_end_obj(&w);
 
 size_t len;
-const char *out = json_writer_data(w, &len);    /* {"id":42,"price":1.5,"tags":["a","b"]} */
+const char *out = json_writer_data(&w, &len);   /* {"id":42,"price":1.5,"tags":["a","b"]} */
 if (out == NULL)
-    fprintf(stderr, "writer error %d\n", json_writer_error(w));
+    fprintf(stderr, "writer error %d\n", json_writer_error(&w));
 
-json_writer_free(w);
+json_writer_clear(&w);                  /* frees the text */
 ```
 
 - **Two families of calls.** `json_put_xxx()` writes one value: an item of an array, or the top-level value. `json_add_xxx()` writes one member of an object, the key and its value together. `json_add_obj()` and `json_add_arr()` write the key and begin the container, which is closed by `json_end_obj()` or `json_end_arr()` as usual. `json_put_key()` writes a key alone, for the rare value that takes several steps.
@@ -88,7 +89,7 @@ json_writer_free(w);
 - **`json_put_raw()` appends bytes as they are**, for a value that is already JSON, such as a decimal amount kept as text.
 - **`json_writer_reset()` starts a new value** in the same buffer, so one writer can serve a whole loop.
 
-A writer does not have to live on the heap, and the text can go to memory of your own:
+A writer is a variable of yours, a little over 100 bytes. Its text grows on the heap as above, or goes to memory of your own:
 
 ```c
 char buf[4096];
@@ -104,7 +105,7 @@ if (out == NULL && json_writer_error(&w) == JSON_ERR_NOSPACE)
     fprintf(stderr, "the reply does not fit\n");
 ```
 
-With `json_writer_init_buf()` nothing is ever allocated and nothing has to be freed, which suits writing straight into a send buffer. Text that does not fit is an error, and the buffer is never overrun. `json_writer_init()` sets up a writer of your own with a buffer that grows; it is released by `json_writer_clear()`.
+With `json_writer_init_buf()` nothing is ever allocated and nothing has to be freed, which suits writing straight into a send buffer. Text that does not fit is an error, and the buffer is never overrun.
 
 ## Changing what was parsed
 

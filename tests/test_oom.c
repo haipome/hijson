@@ -168,25 +168,25 @@ static void run_writer(uint32_t flags)
     long n;
 
     for (n = 0; n < 1000; n++) {
-        json_writer *w;
+        json_writer w;
         const char *text;
 
         fail_after = n;
-        w = json_writer_new(flags);
-        build(w);
-        text = json_writer_data(w, NULL);
+        json_writer_init(&w, flags);
+        build(&w);
+        text = json_writer_data(&w, NULL);
         fail_after = -1;
         if (text != NULL) {
             json_val *doc = json_parse(text, strlen(text), 0, NULL);
             CHECK(json_arr_size(doc) == 400);
             json_free(doc);
-            json_writer_free(w);
+            json_writer_clear(&w);
             CHECK(live == 0);
             printf("%-24s ok after %ld failed allocations\n", "writer", n);
             return;
         }
-        CHECK(json_writer_error(w) == JSON_ERR_NOMEM);
-        json_writer_free(w);
+        CHECK(json_writer_error(&w) == JSON_ERR_NOMEM);
+        json_writer_clear(&w);
         CHECK(live == 0);
     }
     CHECK(!"never succeeded");

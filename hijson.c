@@ -1423,14 +1423,6 @@ void json_writer_clear(json_writer *w)
     }
 }
 
-json_writer *json_writer_new(uint32_t flags)
-{
-    json_writer *w = JSON_MALLOC(sizeof(*w));
-
-    json_writer_init(w, flags);
-    return w;
-}
-
 void json_writer_reset(json_writer *w)
 {
     if (w != NULL) {
@@ -1439,12 +1431,6 @@ void json_writer_reset(json_writer *w)
         w->depth = 0;
         w->state[0] = 0;
     }
-}
-
-void json_writer_free(json_writer *w)
-{
-    json_writer_clear(w);
-    JSON_FREE(w);
 }
 
 void json_begin_obj(json_writer *w)
@@ -1808,7 +1794,7 @@ const char *json_writer_data(json_writer *w, size_t *len)
 
 int json_writer_error(const json_writer *w)
 {
-    return w != NULL ? w->err : JSON_ERR_NOMEM;
+    return w != NULL ? w->err : JSON_ERR_USAGE;
 }
 
 int json_writer_to_file(json_writer *w, const char *path)

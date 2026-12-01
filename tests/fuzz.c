@@ -162,11 +162,13 @@ static void write_by_calls(json_writer *w, const json_val *v)
 /* Write `v`; the result must be valid. Returns a malloc'ed copy. */
 static char *write_val(const json_val *v, uint32_t wflags, size_t *len)
 {
-    json_writer *w = json_writer_new(wflags);
+    json_writer own;
+    json_writer *w = &own;
     const char *text;
     char *copy;
     size_t n;
 
+    json_writer_init(w, wflags);
     json_put_val(w, v);
     text = json_writer_data(w, len);
     ENSURE(text != NULL && json_writer_error(w) == JSON_OK);
@@ -179,7 +181,7 @@ static char *write_val(const json_val *v, uint32_t wflags, size_t *len)
     write_by_calls(w, v);
     text = json_writer_data(w, &n);
     ENSURE(text != NULL && n == *len && memcmp(text, copy, n) == 0);
-    json_writer_free(w);
+    json_writer_clear(w);
     return copy;
 }
 

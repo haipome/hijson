@@ -134,7 +134,8 @@ static const char *type_name(const json_val *v)
 /* Files: save a configuration, load it again and walk through it. */
 static void config_file(const char *path)
 {
-    json_writer *w = json_writer_new(JSON_WRITE_PRETTY);
+    json_writer own;
+    json_writer *w = &own;
     json_err err;
     json_val *root;
     const json_val *v;
@@ -145,6 +146,7 @@ static void config_file(const char *path)
     int64_t backlog = 128;
     size_t i;
 
+    json_writer_init(w, JSON_WRITE_PRETTY);
     json_begin_obj(w);
     json_add_str(w, "listen", "0.0.0.0:8080");
     json_add_int(w, "workers", 4);
@@ -159,11 +161,11 @@ static void config_file(const char *path)
     /* One check covers every call above: errors stick to the writer. */
     if (json_writer_to_file(w, path) < 0) {
         printf("cannot write %s (writer error %d)\n", path, json_writer_error(w));
-        json_writer_free(w);
+        json_writer_clear(w);
         return;
     }
     print(w);
-    json_writer_free(w);
+    json_writer_clear(w);
 
     root = json_parse_file(path, 0, &err);
     if (root == NULL) {
@@ -188,17 +190,18 @@ static void config_file(const char *path)
 
 int main(void)
 {
-    json_writer *w = json_writer_new(0);
+    json_writer w;      /* one writer serves every reply: its buffer is kept */
 
-    handle_request(w, "{\"id\": 1, \"method\": \"sum\", \"params\": [1, 2.5, 4]}");
-    print(w);
-    handle_request(w, "{\"id\": \"abc\", \"method\": \"sum\", \"params\": [1, \"two\"]}");
-    print(w);
-    handle_request(w, "{\"id\": 3, \"method\": \"sum\", \"params\": [1, 2,}");
-    print(w);
+    json_writer_init(&w, 0);
+    handle_request(&w, "{\"id\": 1, \"method\": \"sum\", \"params\": [1, 2.5, 4]}");
+    print(&w);
+    handle_request(&w, "{\"id\": \"abc\", \"method\": \"sum\", \"params\": [1, \"two\"]}");
+    print(&w);
+    handle_request(&w, "{\"id\": 3, \"method\": \"sum\", \"params\": [1, 2,}");
+    print(&w);
 
-    raw_numbers(w);
-    json_writer_free(w);
+    raw_numbers(&w);
+    json_writer_clear(&w);
 
     fixed_buffer();
 

@@ -35,6 +35,22 @@ static int failures;
         }                                                                   \
     } while (0)
 
+/* Many tests hold their writer by pointer. These two put one on the heap
+ * with the functions a program has: json_writer_init() and _clear(). */
+static json_writer *new_writer(uint32_t flags)
+{
+    json_writer *w = malloc(sizeof(*w));
+
+    json_writer_init(w, flags);
+    return w;
+}
+
+static void free_writer(json_writer *w)
+{
+    json_writer_clear(w);
+    free(w);
+}
+
 static json_val *parse(const char *text)
 {
     return json_parse(text, strlen(text), 0, NULL);
@@ -75,7 +91,7 @@ static void check_roundtrip(const char *in, uint32_t pflags, uint32_t wflags, co
 {
     json_err err;
     json_val *doc = json_parse(in, strlen(in), pflags, &err);
-    json_writer *w = json_writer_new(wflags);
+    json_writer *w = new_writer(wflags);
     const char *got;
 
     json_put_val(w, doc);
@@ -85,7 +101,7 @@ static void check_roundtrip(const char *in, uint32_t pflags, uint32_t wflags, co
         failures++;
         printf("FAIL %s:%d: [%s] -> [%s], want [%s]\n", __FILE__, line, in, got, want);
     }
-    json_writer_free(w);
+    free_writer(w);
     json_free(doc);
 }
 
@@ -892,7 +908,7 @@ static void test_cstrings(void)
 static void test_string_lengths(void)
 {
     static const char *const odd[] = {"\"", "\\", "\n", "\x01", "\xc3\xa9", "\xe4\xb8\xad"};
-    json_writer *w = json_writer_new(0);
+    json_writer *w = new_writer(0);
     char in[128];
     size_t n, pos, k, len;
     int bad = 0;
@@ -932,14 +948,14 @@ static void test_string_lengths(void)
         }
     }
     CHECK(bad == 0);
-    json_writer_free(w);
+    free_writer(w);
 }
 
 /* Containers of every size around the sizes of the blocks that hold them,
  * and one that is far larger than any block before it. */
 static void test_container_sizes(void)
 {
-    json_writer *w = json_writer_new(0);
+    json_writer *w = new_writer(0);
     json_val *root;
     const json_val *v, *item;
     size_t i, j, total = 0, sum = 0, want = 0;
@@ -976,7 +992,7 @@ static void test_container_sizes(void)
     }
     CHECK(total == 200000 + 300 * 301 / 2 - 150 && sum == want);
     json_free(root);
-    json_writer_free(w);
+    free_writer(w);
 }
 
 /* Only the root frees anything. */
@@ -1216,11 +1232,11 @@ static void test_depth(void)
     CHECK(depth == JSON_MAX_DEPTH);
 
     /* ... and can be written back */
-    w = json_writer_new(0);
+    w = new_writer(0);
     json_put_val(w, doc);
     CHECK(json_writer_data(w, NULL) != NULL);
     CHECK(strlen(text_of(w)) == JSON_MAX_DEPTH * 2);
-    json_writer_free(w);
+    free_writer(w);
     json_free(doc);
 
     /* one more is not */
@@ -1241,13 +1257,13 @@ static void test_depth(void)
     CHECK(doc == NULL && err.code == JSON_ERR_DEPTH);
     free(text);
 
-    w = json_writer_new(0);
+    w = new_writer(0);
     for (depth = 0; depth < JSON_MAX_DEPTH; depth++)
         json_begin_arr(w);
     CHECK(json_writer_error(w) == JSON_OK);
     json_begin_arr(w);
     CHECK(json_writer_error(w) == JSON_ERR_DEPTH);
-    json_writer_free(w);
+    free_writer(w);
 }
 
 static void test_raw_numbers(void)
@@ -1353,7 +1369,7 @@ static void test_inplace(void)
 
 static void test_writer_basic(void)
 {
-    json_writer *w = json_writer_new(0);
+    json_writer *w = new_writer(0);
     size_t len = 0;
 
     json_begin_obj(w);
@@ -1399,16 +1415,16 @@ static void test_writer_basic(void)
     json_begin_arr(w);
     json_end_arr(w);
     CHECK_STR(text_of(w), "[]");
-    json_writer_free(w);
-    json_writer_free(NULL);
+    free_writer(w);
+    json_writer_clear(NULL);
 }
 
 /* json_add_xxx() is json_put_key() followed by the value. */
 static void test_writer_add(void)
 {
     json_val *root = parse("{\"x\": [1, {\"y\": null}]}");
-    json_writer *w = json_writer_new(0);
-    json_writer *p = json_writer_new(JSON_WRITE_PRETTY);
+    json_writer *w = new_writer(0);
+    json_writer *p = new_writer(JSON_WRITE_PRETTY);
 
     json_begin_obj(w);
     json_add_null(w, "null");
@@ -1489,8 +1505,8 @@ static void test_writer_add(void)
     json_add_obj(NULL, "k");
     json_add_arr(NULL, "k");
 
-    json_writer_free(p);
-    json_writer_free(w);
+    free_writer(p);
+    free_writer(w);
     json_free(root);
 }
 
@@ -1614,7 +1630,7 @@ static void test_writer_own(void)
 
 static void test_writer_pretty(void)
 {
-    json_writer *w = json_writer_new(JSON_WRITE_PRETTY);
+    json_writer *w = new_writer(JSON_WRITE_PRETTY);
 
     json_begin_obj(w);
     json_put_key(w, "a");
@@ -1649,7 +1665,7 @@ static void test_writer_pretty(void)
               "    \"c\": {},\n"
               "    \"d\": []\n"
               "}");
-    json_writer_free(w);
+    free_writer(w);
 
     check_roundtrip("[[1,2],{\"a\":[]}]", 0, JSON_WRITE_PRETTY,
                     "[\n    [\n        1,\n        2\n    ],\n    {\n        \"a\": []\n    }\n]",
@@ -1659,7 +1675,7 @@ static void test_writer_pretty(void)
 
 static void check_put_str(const char *s, size_t n, uint32_t flags, const char *want, int line)
 {
-    json_writer *w = json_writer_new(flags);
+    json_writer *w = new_writer(flags);
 
     json_put_strn(w, s, n);
     checks++;
@@ -1667,7 +1683,7 @@ static void check_put_str(const char *s, size_t n, uint32_t flags, const char *w
         failures++;
         printf("FAIL %s:%d: got [%s] want [%s]\n", __FILE__, line, text_of(w), want);
     }
-    json_writer_free(w);
+    free_writer(w);
 }
 
 #define CHECK_PUT_STR(s, flags, want) check_put_str((s), sizeof(s) - 1, (flags), (want), __LINE__)
@@ -1704,7 +1720,7 @@ static void test_writer_strings(void)
 
 static void check_put_real(double d, const char *want, int line)
 {
-    json_writer *w = json_writer_new(0);
+    json_writer *w = new_writer(0);
 
     json_put_real(w, d);
     checks++;
@@ -1712,14 +1728,14 @@ static void check_put_real(double d, const char *want, int line)
         failures++;
         printf("FAIL %s:%d: got [%s] want [%s]\n", __FILE__, line, text_of(w), want);
     }
-    json_writer_free(w);
+    free_writer(w);
 }
 
 #define CHECK_PUT_REAL(d, want) check_put_real((d), (want), __LINE__)
 
 static void test_writer_numbers(void)
 {
-    json_writer *w = json_writer_new(0);
+    json_writer *w = new_writer(0);
 
     json_begin_arr(w);
     json_put_int(w, 0);
@@ -1729,7 +1745,7 @@ static void test_writer_numbers(void)
     json_put_uint(w, UINT64_MAX);
     json_end_arr(w);
     CHECK_STR(text_of(w), "[0,9223372036854775807,-9223372036854775808,0,18446744073709551615]");
-    json_writer_free(w);
+    free_writer(w);
 
     CHECK_PUT_REAL(0.0, "0.0");
     CHECK_PUT_REAL(-0.0, "-0.0");
@@ -1780,7 +1796,7 @@ static void test_writer_numbers(void)
 /* Every misuse must set JSON_ERR_USAGE and stick. */
 static void test_writer_usage(void)
 {
-    json_writer *w = json_writer_new(0);
+    json_writer *w = new_writer(0);
 
 #define USAGE_ERROR(calls)                                                  \
     do {                                                                    \
@@ -1830,7 +1846,7 @@ static void test_writer_usage(void)
     CHECK(json_writer_error(w) == JSON_OK);
     json_put_bool(w, true);
     CHECK_STR(text_of(w), "true");
-    json_writer_free(w);
+    free_writer(w);
 
     /* a NULL writer is a no-op everywhere */
     json_writer_reset(NULL);
@@ -1860,7 +1876,7 @@ static void test_put_val(void)
                        "\"big\":18446744073709551615}";
     json_val *doc = parse(text);
     const json_val *root = doc;
-    json_writer *w = json_writer_new(0);
+    json_writer *w = new_writer(0);
 
     /* a JSON-RPC style reply that echoes the request id */
     json_begin_obj(w);
@@ -1873,7 +1889,7 @@ static void test_put_val(void)
     json_end_obj(w);
     CHECK_STR(text_of(w), "{\"id\":\"abc\",\"missing\":null,"
                           "\"echo\":[1,-2,3.5,true,false,null,{\"k\":[]}]}");
-    json_writer_free(w);
+    free_writer(w);
     json_free(doc);
 
     ROUNDTRIP(text, text);
@@ -1887,7 +1903,7 @@ static void test_put_val(void)
 static void test_files(void)
 {
     const char *path = "/tmp/hijson_test.json";
-    json_writer *w = json_writer_new(JSON_WRITE_PRETTY);
+    json_writer *w = new_writer(JSON_WRITE_PRETTY);
     json_err err;
     json_val *doc;
     const json_val *root;
@@ -1916,7 +1932,7 @@ static void test_files(void)
     CHECK(json_arr_size(json_obj_get(root, "hosts")) == 2000);
     CHECK_STR(json_get_str(json_arr_get(json_obj_get(root, "hosts"), 1999)), "host.example.com");
     json_free(doc);
-    json_writer_free(w);
+    free_writer(w);
 
     doc = json_parse_file("/nonexistent-dir/x.json", 0, &err);
     CHECK(doc == NULL && err.code == JSON_ERR_IO && err.msg != NULL);
@@ -1960,7 +1976,7 @@ static uint64_t rng(void)
 /* Any finite double must survive write + parse bit for bit. */
 static void test_real_roundtrip(void)
 {
-    json_writer *w = json_writer_new(0);
+    json_writer *w = new_writer(0);
     int i, bad = 0;
 
     for (i = 0; i < 200000; i++) {
@@ -1992,7 +2008,7 @@ static void test_real_roundtrip(void)
         json_free(doc);
     }
     CHECK(bad == 0);
-    json_writer_free(w);
+    free_writer(w);
 }
 
 /* Parsed reals must match strtod() on the same text. */
@@ -2038,7 +2054,7 @@ static void test_real_vs_strtod(void)
 
 static void test_int_roundtrip(void)
 {
-    json_writer *w = json_writer_new(0);
+    json_writer *w = new_writer(0);
     int i, bad = 0;
 
     for (i = 0; i < 100000; i++) {
@@ -2063,7 +2079,7 @@ static void test_int_roundtrip(void)
         json_free(doc);
     }
     CHECK(bad == 0);
-    json_writer_free(w);
+    free_writer(w);
 }
 
 /* Numbers must not depend on the locale's decimal point. */
@@ -2095,7 +2111,7 @@ static bool locale_case(const char *const *names, size_t point_bytes)
     CHECK(json_get_real(json_arr_get(doc, 2)) == 1.234567890123456789);
     CHECK(json_get_real(json_arr_get(doc, 3)) == 123456789012345678901234567890.0);
     CHECK(json_get_real(json_arr_get(doc, 4)) == -0.000001234567890123456789);
-    w = json_writer_new(0);
+    w = new_writer(0);
     json_put_val(w, doc);
     CHECK_STR(text_of(w), "[0.12345678901234568,1.5e-07,1.2345678901234567,"
                           "1.2345678901234568e+29,-1.2345678901234567e-06]");
@@ -2117,7 +2133,7 @@ static bool locale_case(const char *const *names, size_t point_bytes)
     CHECK_STR(text_of(w), "[2.5,0.30000000000000004,1e+300,-0.3333333333333333]");
     (void)json_writer_data(w, &len);
     CHECK(len == strlen("[2.5,0.30000000000000004,1e+300,-0.3333333333333333]"));
-    json_writer_free(w);
+    free_writer(w);
     json_free(doc);
     setlocale(LC_NUMERIC, "C");
     return true;
@@ -2268,7 +2284,7 @@ static size_t make_key(char *key, size_t i)
 static void test_large_objects(void)
 {
     static const size_t sizes[] = {1, 2, 12, 63, 64, 65, 66, 100, 127, 128, 129, 1000, 5000};
-    json_writer *w = json_writer_new(0);
+    json_writer *w = new_writer(0);
     json_val *doc;
     const json_val *v, *inner;
     const char *text, *str;
@@ -2394,12 +2410,12 @@ static void test_large_objects(void)
     CHECK(json_obj_size(json_arr_get(json_obj_get(doc, "k6"), 0)) == 0);
     CHECK(json_obj_get(json_arr_get(json_obj_get(doc, "k6"), 0), "in0") == NULL);
     json_free(doc);
-    json_writer_free(w);
+    free_writer(w);
 }
 
 static void test_large(void)
 {
-    json_writer *w = json_writer_new(0);
+    json_writer *w = new_writer(0);
     json_val *doc;
     const json_val *root, *v;
     size_t len, i, n = 0;
@@ -2443,7 +2459,7 @@ static void test_large(void)
     CHECK_STR(text_of(w), copy);
     free(copy);
     json_free(doc);
-    json_writer_free(w);
+    free_writer(w);
 }
 
 int main(void)

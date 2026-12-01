@@ -78,16 +78,16 @@ void hijson_messages(cmp_messages *r)
 int hijson_file(const char *text, size_t len, cmp_file *r)
 {
     json_val *root = json_parse(text, len, 0, NULL);
-    json_writer *w;
+    json_writer w;
 
     if (root == NULL)
         return -1;
     CMP_TIME(r->parse, CMP_PASSES(len), json_free(json_parse(text, len, 0, NULL)));
     CMP_TIME(r->write, CMP_PASSES(len), {
-        w = json_writer_new(0);     /* a new buffer every time, as the others get */
-        json_put_val(w, root);
-        cmp_sink += (uint64_t)json_writer_data(w, &r->written)[0];
-        json_writer_free(w);
+        json_writer_init(&w, 0);    /* a new buffer every time, as the others get */
+        json_put_val(&w, root);
+        cmp_sink += (uint64_t)json_writer_data(&w, &r->written)[0];
+        json_writer_clear(&w);
     });
     json_free(root);
     return 0;

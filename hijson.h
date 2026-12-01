@@ -461,23 +461,25 @@ static inline int json_arr_get_str(const json_val *arr, size_t idx, const char *
  * value. json_add_xxx() writes one member of an object, a key with its
  * value.
  *
- *     json_writer *w = json_writer_new(0);
- *     json_begin_obj(w);
- *         json_add_int(w, "id", 42);
- *         json_add_arr(w, "tags");
- *             json_put_str(w, "a");
- *             json_put_str(w, "b");
- *         json_end_arr(w);
- *     json_end_obj(w);
+ *     json_writer w;
+ *     json_writer_init(&w, 0);
+ *     json_begin_obj(&w);
+ *         json_add_int(&w, "id", 42);
+ *         json_add_arr(&w, "tags");
+ *             json_put_str(&w, "a");
+ *             json_put_str(&w, "b");
+ *         json_end_arr(&w);
+ *     json_end_obj(&w);
  *
  *     size_t len;
- *     const char *text = json_writer_data(w, &len);
- *     if (text == NULL) { handle json_writer_error(w); }
- *     json_writer_free(w);
+ *     const char *text = json_writer_data(&w, &len);
+ *     if (text == NULL) { handle json_writer_error(&w); }
+ *     json_writer_clear(&w);
  * --------------------------------------------------------------------- */
 
-/* The fields are for the library. Set a writer up with one of the
- * functions below and use it through them. */
+/* A writer is a variable of yours: on the stack, or inside another
+ * structure. The fields are for the library. Set a writer up with one of
+ * the functions below and use it through them. */
 typedef struct json_writer {
     char    *buf;
     size_t   len;
@@ -493,13 +495,7 @@ typedef struct json_writer {
 #define JSON_WRITE_PRETTY          0x01     /* 4-space indent, one item per line */
 #define JSON_WRITE_ESCAPE_UNICODE  0x02     /* output ASCII only, non-ASCII as \uXXXX */
 
-/* A writer on the heap, with a buffer that grows as needed. */
-json_writer *json_writer_new(uint32_t flags);       /* NULL if out of memory */
-void         json_writer_free(json_writer *w);
-
 /*
- * A writer of your own: on the stack, or inside another structure.
- *
  * json_writer_init()      the text goes to a buffer that grows as needed.
  *                         Call json_writer_clear() to free it; the writer
  *                         is then empty and can be used again.

@@ -34,22 +34,23 @@ static char *read_file(const char *path, size_t *len)
 /* Write `doc`, parse the result, write again: both texts must be equal. */
 static int stable(const json_val *doc, uint32_t wflags)
 {
-    json_writer *w1 = json_writer_new(wflags);
-    json_writer *w2 = json_writer_new(wflags);
+    json_writer w1, w2;
     size_t n1 = 0, n2 = 0;
     const char *s1, *s2;
     json_val *again;
     int ok;
 
-    json_put_val(w1, doc);
-    s1 = json_writer_data(w1, &n1);
+    json_writer_init(&w1, wflags);
+    json_writer_init(&w2, wflags);
+    json_put_val(&w1, doc);
+    s1 = json_writer_data(&w1, &n1);
     again = s1 ? json_parse(s1, n1, 0, NULL) : NULL;
-    json_put_val(w2, again);
-    s2 = json_writer_data(w2, &n2);
+    json_put_val(&w2, again);
+    s2 = json_writer_data(&w2, &n2);
     ok = s1 != NULL && again != NULL && s2 != NULL && n1 == n2 && memcmp(s1, s2, n1) == 0;
     json_free(again);
-    json_writer_free(w1);
-    json_writer_free(w2);
+    json_writer_clear(&w1);
+    json_writer_clear(&w2);
     return ok;
 }
 

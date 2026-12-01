@@ -151,7 +151,8 @@ static void bench_file(const char *path)
 {
     FILE *fp = fopen(path, "rb");
     const char *name = strrchr(path, '/');
-    json_writer *w = json_writer_new(0);
+    json_writer own;
+    json_writer *w = &own;
     json_val *root;
     char *text;
     size_t len, out_len = 0;
@@ -163,6 +164,7 @@ static void bench_file(const char *path)
         printf("%s: cannot open\n", path);
         return;
     }
+    json_writer_init(w, 0);
     fseek(fp, 0, SEEK_END);
     size = ftell(fp);
     fseek(fp, 0, SEEK_SET);
@@ -186,7 +188,7 @@ static void bench_file(const char *path)
                (double)out_len * (double)count / write / 1e6);
     }
     json_free(root);
-    json_writer_free(w);
+    json_writer_clear(w);
     free(text);
 }
 
