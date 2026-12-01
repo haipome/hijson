@@ -15,6 +15,8 @@
  *   - every key of an object can be looked up
  *   - whatever was parsed can be written, and the written text parses
  *     back to the same text again, in every output mode
+ *   - writing a parsed value in one call gives the same text as writing
+ *     it one call at a time
  *   - when the writer reports success, its output is valid JSON
  */
 
@@ -91,12 +93,57 @@ static void walk(const json_val *v)
     }
 }
 
+/* Write `v` one call at a time, the way a program would. */
+static void write_by_calls(json_writer *w, const json_val *v)
+{
+    const json_val *child;
+    const char *k;
+    size_t i;
+
+    switch (json_get_type(v)) {
+    case JSON_TYPE_NULL:
+        json_put_null(w);
+        break;
+    case JSON_TYPE_BOOL:
+        json_put_bool(w, json_get_bool(v));
+        break;
+    case JSON_TYPE_NUM:
+        if (json_get_str(v) != NULL)
+            json_put_raw(w, json_get_str(v), json_get_len(v));
+        else if (json_is_int(v))
+            json_put_int(w, json_get_int(v));
+        else if (json_is_uint(v))
+            json_put_uint(w, json_get_uint(v));
+        else
+            json_put_real(w, json_get_real(v));
+        break;
+    case JSON_TYPE_STR:
+        json_put_strn(w, json_get_str(v), json_get_len(v));
+        break;
+    case JSON_TYPE_ARR:
+        json_begin_arr(w);
+        json_arr_foreach(v, i, child)
+            write_by_calls(w, child);
+        json_end_arr(w);
+        break;
+    case JSON_TYPE_OBJ:
+        json_begin_obj(w);
+        json_obj_foreach(v, i, k, child) {
+            json_put_keyn(w, k, json_get_len(child - 1));   /* the key is the value before */
+            write_by_calls(w, child);
+        }
+        json_end_obj(w);
+        break;
+    }
+}
+
 /* Write `v`; the result must be valid. Returns a malloc'ed copy. */
 static char *write_val(const json_val *v, uint32_t wflags, size_t *len)
 {
     json_writer *w = json_writer_new(wflags);
     const char *text;
     char *copy;
+    size_t n;
 
     json_put_val(w, v);
     text = json_writer_data(w, len);
@@ -104,6 +151,12 @@ static char *write_val(const json_val *v, uint32_t wflags, size_t *len)
     ENSURE(strlen(text) == *len);
     copy = malloc(*len + 1);
     memcpy(copy, text, *len + 1);
+
+    /* the same text comes out of single calls */
+    json_writer_reset(w);
+    write_by_calls(w, v);
+    text = json_writer_data(w, &n);
+    ENSURE(text != NULL && n == *len && memcmp(text, copy, n) == 0);
     json_writer_free(w);
     return copy;
 }

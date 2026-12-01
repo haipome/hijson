@@ -1415,15 +1415,13 @@ static bool w_real_plain(json_writer *w, double a, bool neg)
     return true;
 }
 
-void json_put_real(json_writer *w, double d)
+static void w_real(json_writer *w, double d)
 {
     char tmp[40];
     char *p;
     double a = d < 0 ? -d : d;
     int prec = 15;
 
-    if (!w_begin_value(w))
-        return;
     if (!isfinite(d)) {
         w_fail(w, JSON_ERR_NUMBER);
         return;
@@ -1445,6 +1443,12 @@ void json_put_real(json_writer *w, double d)
     if (strpbrk(tmp, ".e") == NULL)
         strcat(tmp, ".0");      /* keep it a real when read back */
     w_append(w, tmp, strlen(tmp));
+}
+
+void json_put_real(json_writer *w, double d)
+{
+    if (w_begin_value(w))
+        w_real(w, d);
 }
 
 void json_put_strn(json_writer *w, const char *s, size_t len)
@@ -1477,50 +1481,74 @@ void json_put_raw(json_writer *w, const char *s, size_t len)
         w_append(w, s, len);
 }
 
-void json_put_val(json_writer *w, const json_val *v)
+/*
+ * Write `v` with everything under it. The caller has placed the value.
+ * What is inside a parsed value is in order by construction, so its commas
+ * and colons are written here, without the state that guards the calls of
+ * a program.
+ */
+static void w_tree(json_writer *w, const json_val *v)
 {
-    size_t n, i;
+    bool obj = json_get_type(v) == JSON_TYPE_OBJ;
+    const json_val *kid, *end;
 
     switch (json_get_type(v)) {
     case JSON_TYPE_NULL:
-        json_put_null(w);
-        break;
+        w_append(w, "null", 4);
+        return;
     case JSON_TYPE_BOOL:
-        json_put_bool(w, v->u.u != 0);
-        break;
+        w_append(w, v->u.u ? "true" : "false", v->u.u ? 4 : 5);
+        return;
     case JSON_TYPE_NUM:
         if (kind_of(v) == JSON_KIND_SINT)
-            json_put_int(w, v->u.i);
+            w_integer(w, 0 - (uint64_t)v->u.i, true);
         else if (kind_of(v) == JSON_KIND_UINT)
-            json_put_uint(w, v->u.u);
+            w_integer(w, v->u.u, false);
         else if (kind_of(v) == JSON_KIND_REAL)
-            json_put_real(w, v->u.d);
+            w_real(w, v->u.d);
         else
-            json_put_raw(w, v->u.str, len_of(v));
-        break;
+            w_append(w, v->u.str, len_of(v));
+        return;
     case JSON_TYPE_STR:
-        if (w_begin_value(w))
-            w_parsed_string(w, v);
-        break;
-    case JSON_TYPE_ARR:
-        json_begin_arr(w);
-        for (i = 0, n = len_of(v); i < n; i++)
-            json_put_val(w, &v->u.kids[i]);
-        json_end_arr(w);
-        break;
-    case JSON_TYPE_OBJ:
-        json_begin_obj(w);
-        for (i = 0, n = len_of(v); i < n; i++) {
-            const json_val *kv = &v->u.kids[i * 2];
-            if (w_begin_key(w, kv->u.str)) {
-                w_parsed_string(w, kv);
-                w_end_key(w);
-            }
-            json_put_val(w, kv + 1);
-        }
-        json_end_obj(w);
+        w_parsed_string(w, v);
+        return;
+    default:
         break;
     }
+
+    if (w->depth == JSON_MAX_DEPTH) {
+        w_fail(w, JSON_ERR_DEPTH);
+        return;
+    }
+    w_putc(w, obj ? '{' : '[');
+    w->depth++;
+    kid = v->u.kids;
+    end = kid + (obj ? 2 * len_of(v) : len_of(v));
+    while (kid < end && w->err == JSON_OK) {
+        if (kid != v->u.kids)
+            w_putc(w, ',');
+        w_newline(w, w->depth);
+        if (obj) {
+            w_parsed_string(w, kid++);
+            if (w->flags & JSON_WRITE_PRETTY)
+                w_append(w, ": ", 2);
+            else
+                w_putc(w, ':');
+        }
+        w_tree(w, kid++);
+    }
+    w->depth--;
+    if (w->err != JSON_OK)
+        return;
+    if (len_of(v) > 0)
+        w_newline(w, w->depth);
+    w_putc(w, obj ? '}' : ']');
+}
+
+void json_put_val(json_writer *w, const json_val *v)
+{
+    if (w_begin_value(w))
+        w_tree(w, v);
 }
 
 void json_add_null(json_writer *w, const char *key)

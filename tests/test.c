@@ -893,6 +893,152 @@ static void test_errors(void)
     json_free(doc);
 }
 
+/* Write `v` one call at a time, the way a program would. */
+static void write_by_calls(json_writer *w, const json_val *v)
+{
+    const json_val *child;
+    const char *k;
+    size_t i;
+
+    switch (json_get_type(v)) {
+    case JSON_TYPE_NULL:
+        json_put_null(w);
+        break;
+    case JSON_TYPE_BOOL:
+        json_put_bool(w, json_get_bool(v));
+        break;
+    case JSON_TYPE_NUM:
+        if (json_get_str(v) != NULL)
+            json_put_raw(w, json_get_str(v), json_get_len(v));
+        else if (json_is_int(v))
+            json_put_int(w, json_get_int(v));
+        else if (json_is_uint(v))
+            json_put_uint(w, json_get_uint(v));
+        else
+            json_put_real(w, json_get_real(v));
+        break;
+    case JSON_TYPE_STR:
+        json_put_strn(w, json_get_str(v), json_get_len(v));
+        break;
+    case JSON_TYPE_ARR:
+        json_begin_arr(w);
+        json_arr_foreach(v, i, child)
+            write_by_calls(w, child);
+        json_end_arr(w);
+        break;
+    case JSON_TYPE_OBJ:
+        json_begin_obj(w);
+        json_obj_foreach(v, i, k, child) {
+            json_put_keyn(w, k, json_get_len(child - 1));   /* the key is the value before */
+            write_by_calls(w, child);
+        }
+        json_end_obj(w);
+        break;
+    }
+}
+
+/* json_put_val() writes a tree without the checks that guard single calls.
+ * The text must be the same as when the calls are made one by one. */
+static void test_put_val_tree(void)
+{
+    static const char *const texts[] = {
+        "null", "true", "false", "0", "-0.0", "\"\"", "[]", "{}", "[[]]", "[{}]", "{\"a\":{}}",
+        "[{},[],{\"k\":[]},[[],[]]]",
+        "[1,-1,9223372036854775807,-9223372036854775808,18446744073709551615,1.5,-2.25e-7,1e300]",
+        "{\"id\":7,\"s\":\"plain\",\"esc\":\"a\\\"b\\\\c\\n\\u0001\",\"cjk\":\"\xe4\xb8\xad\xe6\x96\x87\","
+        "\"k\\u0000z\":[1,[2,[3,{\"deep\":[null,true,false]}]]],\"\":\"\",\"\xc3\xa9\":{\"x\":{\"y\":{}}}}",
+    };
+    static const uint32_t modes[] = {0, JSON_WRITE_PRETTY, JSON_WRITE_ESCAPE_UNICODE,
+                                     JSON_WRITE_PRETTY | JSON_WRITE_ESCAPE_UNICODE};
+    json_writer a, b;
+    json_val *doc;
+    char *buf;
+    size_t t, m, raw, len, size, depth;
+    int wrong;
+
+    for (t = 0; t < sizeof(texts) / sizeof(texts[0]); t++) {
+        for (raw = 0; raw < 2; raw++) {
+            doc = json_parse(texts[t], strlen(texts[t]), raw ? JSON_PARSE_NUM_RAW : 0, NULL);
+            for (m = 0; m < sizeof(modes) / sizeof(modes[0]); m++) {
+                /* at the top level */
+                json_writer_init(&a, modes[m]);
+                json_writer_init(&b, modes[m]);
+                json_put_val(&a, doc);
+                write_by_calls(&b, doc);
+                CHECK_STR(text_of(&a), text_of(&b));
+
+                /* as an item after another, and as a member */
+                json_writer_reset(&a);
+                json_writer_reset(&b);
+                json_begin_arr(&a);
+                json_begin_arr(&b);
+                json_put_int(&a, 1);
+                json_put_int(&b, 1);
+                json_put_val(&a, doc);
+                write_by_calls(&b, doc);
+                json_begin_obj(&a);
+                json_begin_obj(&b);
+                json_add_val(&a, "k", doc);
+                json_put_key(&b, "k");
+                write_by_calls(&b, doc);
+                json_add_val(&a, "again", doc);
+                json_put_key(&b, "again");
+                write_by_calls(&b, doc);
+                json_end_obj(&a);
+                json_end_obj(&b);
+                json_end_arr(&a);
+                json_end_arr(&b);
+                CHECK_STR(text_of(&a), text_of(&b));
+                json_writer_clear(&a);
+
+                /* into every size of buffer: all of it or an error, never past the end */
+                json_writer_reset(&b);
+                write_by_calls(&b, doc);
+                (void)json_writer_data(&b, &len);
+                for (size = 0, wrong = 0; size <= len + 1; size++) {
+                    buf = size ? malloc(size) : NULL;
+                    json_writer_init_buf(&a, buf, size, modes[m]);
+                    json_put_val(&a, doc);
+                    if (size == len + 1)
+                        wrong += strcmp(text_of(&a), text_of(&b)) != 0;
+                    else
+                        wrong += json_writer_error(&a) != JSON_ERR_NOSPACE;
+                    free(buf);
+                }
+                CHECK(wrong == 0);
+                json_writer_clear(&b);
+            }
+            json_free(doc);
+        }
+    }
+
+    /* the nesting limit counts the levels that are already open */
+    doc = parse("[[1]]");
+    json_writer_init(&a, 0);
+    for (depth = 0; depth < JSON_MAX_DEPTH - 1; depth++)
+        json_begin_arr(&a);
+    json_put_val(&a, json_arr_get(doc, 0));     /* [1] is the last level */
+    CHECK(json_writer_error(&a) == JSON_OK);
+    json_put_val(&a, doc);                      /* [[1]] is one too many */
+    CHECK(json_writer_error(&a) == JSON_ERR_DEPTH);
+    json_writer_clear(&a);
+
+    /* a wrong place is refused before anything is written */
+    json_writer_init(&a, 0);
+    json_begin_obj(&a);
+    json_put_val(&a, doc);                      /* no key */
+    CHECK(json_writer_error(&a) == JSON_ERR_USAGE);
+    json_writer_reset(&a);
+    json_put_val(&a, doc);
+    json_put_val(&a, doc);                      /* a second top-level value */
+    CHECK(json_writer_error(&a) == JSON_ERR_USAGE);
+    json_writer_reset(&a);
+    json_put_val(&a, NULL);
+    CHECK_STR(text_of(&a), "null");
+    json_writer_clear(&a);
+    json_free(doc);
+}
+
 static void test_depth(void)
 {
     size_t n = JSON_MAX_DEPTH + 1;
@@ -1845,6 +1991,7 @@ int main(void)
     test_container_sizes();
     test_free();
     test_errors();
+    test_put_val_tree();
     test_depth();
     test_raw_numbers();
     test_inplace();
