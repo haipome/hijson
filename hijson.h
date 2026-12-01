@@ -14,6 +14,9 @@
  *                                           it for the whole project.
  *   JSON_MALLOC / JSON_REALLOC / JSON_FREE  custom allocator, define them
  *                                           when compiling hijson.c.
+ *   JSON_INDEX_MIN                          objects with more keys than this
+ *                                           get an index, default 64. Also
+ *                                           for hijson.c only.
  */
 
 #ifndef HIJSON_H
@@ -229,7 +232,8 @@ static inline uint64_t json_get_uint(const json_val *v)
     return json_is_uint(v) ? v->u.u : 0;
 }
 
-/* Any number, as a double. */
+/* Any number, as a double. A number kept as text by JSON_PARSE_NUM_RAW
+ * was not converted and gives 0. */
 static inline double json_get_real(const json_val *v)
 {
     if (json_is_real(v))
@@ -490,7 +494,8 @@ void         json_writer_free(json_writer *w);
  * A writer of your own: on the stack, or inside another structure.
  *
  * json_writer_init()      the text goes to a buffer that grows as needed.
- *                         Call json_writer_clear() to free it.
+ *                         Call json_writer_clear() to free it; the writer
+ *                         is then empty and can be used again.
  * json_writer_init_buf()  the text goes to `buf`, which holds `size` bytes
  *                         including the terminating NUL. Nothing is ever
  *                         allocated and nothing has to be freed. Text that

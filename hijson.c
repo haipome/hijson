@@ -5,6 +5,7 @@
 
 #include "hijson.h"
 
+#include <errno.h>
 #include <float.h>
 #include <locale.h>
 #include <math.h>
@@ -280,8 +281,10 @@ static inline void skip_ws(parser *ps)
 static bool grow_stack(parser *ps)
 {
     size_t cap = ps->stack_cap * 2;
-    json_val *p = JSON_MALLOC(cap * sizeof(json_val));
+    json_val *p = NULL;
 
+    if (cap <= SIZE_MAX / sizeof(json_val))     /* the size in bytes fits */
+        p = JSON_MALLOC(cap * sizeof(json_val));
     if (p == NULL)
         return fail(ps, JSON_ERR_NOMEM, "out of memory");
     memcpy(p, ps->stack, ps->stack_len * sizeof(json_val));
@@ -320,7 +323,9 @@ static json_val *alloc_vals(parser *ps, size_t n)
             cap = n;
         else
             ps->block_cap = cap;
-        b = JSON_MALLOC(sizeof(*b) + cap * sizeof(json_val));
+        b = NULL;
+        if (cap <= (SIZE_MAX - sizeof(*b)) / sizeof(json_val))
+            b = JSON_MALLOC(sizeof(*b) + cap * sizeof(json_val));
         if (b == NULL) {
             fail(ps, JSON_ERR_NOMEM, "out of memory");
             return NULL;
@@ -552,7 +557,7 @@ static bool parse_number(parser *ps, json_val *out)
     char *frac = NULL;      /* the first digit after the point */
     bool neg = false;
     bool integer = true;
-    bool exact = true;      /* `mant` holds every digit of the number */
+    bool exact = true;      /* `mant` and `scale` say all there is to the number */
     uint64_t mant = 0;
     size_t ndigits;
     int scale = 0;          /* the number is mant * 10^scale */
@@ -582,12 +587,15 @@ static bool parse_number(parser *ps, json_val *out)
         for (; is_digit(*p); p++)
             mant = mant * 10 + (unsigned)(*p - '0');
         ndigits += (size_t)(p - frac);
-        scale = p - frac < 100000 ? -(int)(p - frac) : -100000;
+        if (p - frac < 100000)
+            scale = -(int)(p - frac);
+        else
+            exact = false;      /* too many to count in an int: strtod() will */
     }
     /* Nineteen digits always fit in 64 bits, so the loops above did not
      * check. With more digits, go over them again. */
-    if (ndigits > 19)
-        exact = digits_fit(digits, p, &mant);
+    if (ndigits > 19 && !digits_fit(digits, p, &mant))
+        exact = false;
     if (*p == 'e' || *p == 'E') {
         bool exp_neg = false;
         int exp = 0;
@@ -601,6 +609,8 @@ static bool parse_number(parser *ps, json_val *out)
         for (; is_digit(*p); p++) {
             if (exp < 100000)
                 exp = exp * 10 + (*p - '0');
+            else
+                exact = false;  /* the same for an exponent this long */
         }
         scale += exp_neg ? -exp : exp;
     }
@@ -934,9 +944,11 @@ static json_val *doc_parse(json_doc *doc, char *text, size_t len, uint32_t flags
 
 json_val *json_parse(const char *data, size_t len, uint32_t flags, json_err *err)
 {
-    json_doc *doc = JSON_MALLOC(sizeof(*doc) + len + 1);
+    json_doc *doc = NULL;
     char *text;
 
+    if (len < SIZE_MAX - sizeof(*doc))
+        doc = JSON_MALLOC(sizeof(*doc) + len + 1);
     if (doc == NULL) {
         set_err(err, JSON_ERR_NOMEM, "out of memory", 0, 0, 0);
         return NULL;
@@ -972,6 +984,7 @@ json_val *json_parse_file(const char *path, uint32_t flags, json_err *err)
     size_t len = 0;
     size_t cap = 0;
     size_t n;
+    int saved;
 
     if (fp == NULL) {
         set_err(err, JSON_ERR_IO, "cannot open file", 0, 0, 0);
@@ -979,10 +992,12 @@ json_val *json_parse_file(const char *path, uint32_t flags, json_err *err)
     }
     do {
         if (cap - len < 2) {    /* always keep room for the NUL */
-            json_doc *p;
+            json_doc *p = NULL;
 
-            cap = cap ? cap * 2 : 4096;
-            p = JSON_REALLOC(doc, sizeof(*doc) + cap);
+            if (cap <= (SIZE_MAX - sizeof(*doc)) / 2) {
+                cap = cap ? cap * 2 : 4096;
+                p = JSON_REALLOC(doc, sizeof(*doc) + cap);
+            }
             if (p == NULL) {
                 set_err(err, JSON_ERR_NOMEM, "out of memory", 0, 0, 0);
                 goto fail;
@@ -1003,8 +1018,10 @@ json_val *json_parse_file(const char *path, uint32_t flags, json_err *err)
     return doc_parse(doc, text, len, flags, err);
 
 fail:
+    saved = errno;      /* the caller may look at it, and fclose() may change it */
     JSON_FREE(doc);
     fclose(fp);
+    errno = saved;
     return NULL;
 }
 
@@ -1072,6 +1089,8 @@ static bool w_grow(json_writer *w, size_t need)
 
     if (w->fixed)
         return w_fail(w, JSON_ERR_NOSPACE);
+    if (need > SIZE_MAX / 2)
+        return w_fail(w, JSON_ERR_NOMEM);   /* doubling would wrap around */
     while (cap < need)
         cap *= 2;
     p = JSON_REALLOC(w->buf, cap);
@@ -1363,9 +1382,12 @@ void json_writer_init(json_writer *w, uint32_t flags)
 
 void json_writer_clear(json_writer *w)
 {
-    if (w != NULL) {
-        if (!w->fixed)
-            JSON_FREE(w->buf);
+    if (w == NULL)
+        return;
+    if (w->fixed) {
+        json_writer_reset(w);       /* nothing to free, and `buf` stays */
+    } else {
+        JSON_FREE(w->buf);
         json_writer_init(w, w->flags);
     }
 }

@@ -4,6 +4,7 @@
 
 #include "hijson.h"
 
+#include <errno.h>
 #include <float.h>
 #include <locale.h>
 #include <math.h>
@@ -357,6 +358,7 @@ static void test_containers(void)
     CHECK(json_obj_get(root, NULL) == NULL);
     CHECK(json_obj_getn(root, "name!", 4) == json_obj_get(root, "name"));
     CHECK(json_obj_getn(root, "name", 3) == NULL);
+    CHECK(json_obj_getn(root, NULL, 0) == NULL && json_obj_getn(root, NULL, 4) == NULL);
     CHECK_STR(json_obj_key(root, 0), "id");
     CHECK_STR(json_obj_key(root, 4), "");
     CHECK_STR(json_obj_key(root, 5), "id");
@@ -1569,6 +1571,17 @@ static void test_writer_own(void)
     json_end_arr(&w);
     CHECK_STR(text_of(&w), "[\n    \"\\u4e2d\"\n]");
 
+    /* clearing it frees nothing and leaves it on the same buffer */
+    json_writer_init_buf(&w, buf, 8, 0);
+    json_put_str(&w, "too long for it");
+    CHECK(json_writer_error(&w) == JSON_ERR_NOSPACE);
+    json_writer_clear(&w);
+    json_put_int(&w, 1234567);
+    CHECK(json_writer_data(&w, NULL) == buf && strcmp(buf, "1234567") == 0);
+    json_writer_clear(&w);
+    json_put_int(&w, 12345678);         /* still 8 bytes and no more */
+    CHECK(json_writer_error(&w) == JSON_ERR_NOSPACE);
+
     /* no buffer at all */
     json_writer_init_buf(&w, NULL, 100, 0);
     json_put_null(&w);
@@ -1894,6 +1907,11 @@ static void test_files(void)
 
     doc = json_parse_file("/nonexistent-dir/x.json", 0, &err);
     CHECK(doc == NULL && err.code == JSON_ERR_IO && err.msg != NULL);
+    errno = 0;
+    doc = json_parse_file(".", 0, &err);        /* a directory: opened or not, it cannot be read */
+    CHECK(doc == NULL && err.code == JSON_ERR_IO && errno != 0);
+    doc = json_parse_file(NULL, 0, &err);
+    CHECK(doc == NULL && err.code == JSON_ERR_IO);
 
     fp = fopen(path, "wb");
     fputs("{\n  \"a\": [1, 2,\n  }\n", fp);
@@ -2069,6 +2087,91 @@ static void test_locale(void)
 }
 
 /* A document large enough to make every internal array grow many times. */
+/* Parse "0." followed by `zeros` zeros, a 5 and `exp`. Returns the value, or
+ * NAN with the error code in `*code` when the text is refused. */
+static double parse_small(size_t zeros, const char *exp, int *code)
+{
+    size_t len = 2 + zeros + 1 + strlen(exp);
+    char *text = malloc(len + 1);
+    json_err err;
+    json_val *doc;
+    double d = NAN;
+
+    memcpy(text, "0.", 2);
+    memset(text + 2, '0', zeros);
+    text[2 + zeros] = '5';
+    strcpy(text + 3 + zeros, exp);
+    doc = json_parse(text, len, 0, &err);
+    if (json_is_real(doc))
+        d = json_get_real(doc);
+    *code = err.code;
+    json_free(doc);
+    free(text);
+    return d;
+}
+
+/* Numbers too long to count their digits in an int, and sizes that cannot
+ * be: the answer is still right, or an error, never something else. */
+static void test_extremes(void)
+{
+    json_writer w;
+    json_err err;
+    json_val *doc;
+    char buf[16];
+    char *text;
+    int code;
+
+    /* 99,999 places after the point are counted, 100,001 are not */
+    CHECK(parse_small(99998, "e99999", &code) == 5.0);
+    CHECK(parse_small(99999, "e100000", &code) == 5.0);
+    CHECK(parse_small(100000, "e100001", &code) == 5.0);
+    CHECK(parse_small(100001, "e100000", &code) == 0.05);
+    CHECK(parse_small(100001, "e100003", &code) == 50.0);
+    CHECK(parse_small(250000, "e250001", &code) == 5.0);
+    CHECK(parse_small(250000, "", &code) == 0.0 && code == JSON_OK);
+
+    /* the same for an exponent of more digits than are kept */
+    CHECK(isnan(parse_small(99998, "e1000001", &code)) && code == JSON_ERR_NUMBER);
+    CHECK(isnan(parse_small(5, "e999999999999", &code)) && code == JSON_ERR_NUMBER);
+    CHECK(parse_small(99998, "e-1000001", &code) == 0.0 && code == JSON_OK);
+    CHECK(parse_small(5, "e-999999999999", &code) == 0.0 && code == JSON_OK);
+    CHECK(parse_small(5, "e0000000000000000000007", &code) == 50.0);     /* zeros do not count */
+
+    /* 100,001 digits before the point */
+    text = malloc(100020);
+    text[0] = '1';
+    memset(text + 1, '0', 100000);
+    strcpy(text + 100001, "e-100000");
+    doc = json_parse(text, strlen(text), 0, &err);
+    CHECK(json_get_real(doc) == 1.0);
+    json_free(doc);
+    text[100001] = '\0';
+    doc = json_parse(text, 100001, 0, &err);
+    CHECK(doc == NULL && err.code == JSON_ERR_NUMBER);
+    doc = json_parse(text, 100001, JSON_PARSE_NUM_RAW, &err);       /* fine as text */
+    CHECK(json_get_len(doc) == 100001);
+    json_free(doc);
+    free(text);
+
+    /* a length that leaves no room for the copy: refused before `data` is read */
+    doc = json_parse("1", SIZE_MAX, 0, &err);
+    CHECK(doc == NULL && err.code == JSON_ERR_NOMEM);
+    doc = json_parse("1", SIZE_MAX - sizeof(json_val), 0, &err);
+    CHECK(doc == NULL && err.code == JSON_ERR_NOMEM);
+
+    /* a string or a fragment of more than half the address space */
+    json_writer_init(&w, 0);
+    json_put_strn(&w, "x", SIZE_MAX / 2 + 10);
+    CHECK(json_writer_error(&w) == JSON_ERR_NOMEM);
+    json_writer_reset(&w);
+    json_put_raw(&w, "1", SIZE_MAX / 2 + 10);
+    CHECK(json_writer_error(&w) == JSON_ERR_NOMEM);
+    json_writer_clear(&w);
+    json_writer_init_buf(&w, buf, sizeof(buf), 0);
+    json_put_strn(&w, "x", SIZE_MAX / 2 + 10);
+    CHECK(json_writer_error(&w) == JSON_ERR_NOSPACE);
+}
+
 /* The key of member `i`, in six shapes so that lengths and bytes vary. */
 static size_t make_key(char *key, size_t i)
 {
@@ -2309,6 +2412,7 @@ int main(void)
     test_real_vs_strtod();
     test_int_roundtrip();
     test_locale();
+    test_extremes();
     test_large_objects();
     test_large();
 

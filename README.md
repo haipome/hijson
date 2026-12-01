@@ -167,6 +167,8 @@ A failed parse returns NULL and fills in the `json_err` it was given: `code`, th
 
 **Threads.** The library has no global state. Parsed values can be read from several threads at once. A writer belongs to one thread at a time.
 
+**The stack.** Nesting is followed by recursion, which takes about 190 bytes of stack for each level, close to 100 KB at the limit of 512 levels. A thread or coroutine with a smaller stack needs a lower `JSON_MAX_DEPTH`.
+
 **Structures in the header.** `struct json_val` and `struct json_writer` are defined in `hijson.h`, and the queries (`json_is_xxx()`, `json_get_xxx()`, `json_arr_xxx()`, `json_obj_xxx()`) are inline functions, so reading a field of a parsed value costs no function call. The fields are for the library: use the functions.
 
 **Large objects.** The index of an object with more than 64 keys is a hash table that the parser puts behind its members. It takes 6 to 12 bytes for each key, and about a fifth more time to parse such an object. The hash is no secret: when the keys of an object are chosen to fall on the same slot, the parser leaves the index out and the object is searched key by key, so such a text costs no more than it did without the index.
@@ -248,7 +250,7 @@ make fuzz CORPUS=<dir> ITER=1000000     # mutation fuzzing from the JSON files i
 make bench                              # timings, see Performance
 ```
 
-- The unit tests cover every function, 1539 checks in all. They run a second time with an index on every object, however small.
+- The unit tests cover every function, 1565 checks in all. They run a second time with an index on every object, however small.
 - `tests/test_index.c` reaches inside `hijson.c` for what cannot be seen from outside: which objects have an index, and that keys made to collide lose it and are still found.
 - The out-of-memory tests fail each allocation of the parser and of the writer in turn, and check that the error is reported and nothing leaks.
 - Of [JSONTestSuite](https://github.com/nst/JSONTestSuite), all 95 files that must be accepted are accepted and all 188 that must be rejected are rejected.
