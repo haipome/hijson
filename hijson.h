@@ -17,6 +17,11 @@
  *   JSON_INDEX_MIN                          objects with more keys than this
  *                                           get an index, default 64. Also
  *                                           for hijson.c only.
+ *   JSON_PLAIN_C                            nothing but C99: without it the
+ *                                           library uses builtins of gcc and
+ *                                           clang, and SSE2 on x86, where it
+ *                                           finds them. The results are the
+ *                                           same. Also for hijson.c only.
  */
 
 #ifndef HIJSON_H
@@ -288,7 +293,31 @@ static inline size_t json_obj_size(const json_val *obj)
     return json_is_obj(obj) ? (size_t)(obj->tag >> JSON_TAG_LEN_SHIFT) : 0;
 }
 
-const json_val *json_obj_getn(const json_val *obj, const char *key, size_t len);
+/* The search in an object that has an index. Only for the function below. */
+const json_val *json_obj_index_get_(const json_val *obj, const char *key, size_t len);
+
+/* Inline, so that for a key written in the program, whose length the
+ * compiler knows, the comparison takes a few instructions and no call. */
+static inline const json_val *json_obj_getn(const json_val *obj, const char *key, size_t len)
+{
+    size_t n = json_obj_size(obj);
+    const json_val *kv;
+
+    if (n == 0 || key == NULL)
+        return NULL;
+    if (obj->tag & JSON_TAG_INDEX)
+        return json_obj_index_get_(obj, key, len);
+    for (kv = obj->u.kids; n > 0; n--, kv += 2) {
+        if ((size_t)(kv->tag >> JSON_TAG_LEN_SHIFT) != len)
+            continue;
+        /* Keys of one length are common, as in "bid_1" to "bid_9". Their two
+         * ends tell most of them apart before the whole is compared. */
+        if (len == 0 || (kv->u.str[0] == key[0] && kv->u.str[len - 1] == key[len - 1] &&
+                         memcmp(kv->u.str, key, len) == 0))
+            return kv + 1;
+    }
+    return NULL;
+}
 
 static inline const json_val *json_obj_get(const json_val *obj, const char *key)
 {

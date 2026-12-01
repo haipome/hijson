@@ -115,8 +115,63 @@ static void walk(const json_val *v)
     }
 }
 
-/* Write `v` one call at a time, the way a program would. */
-static void write_by_calls(json_writer *w, const json_val *v)
+/* Write `v` one call at a time, the way a program would: see below. */
+static void write_by_calls(json_writer *w, const json_val *v, bool members);
+
+/* The member `key`: `v` of an object, in one call where there is a function
+ * for it. A key with a NUL in it cannot be given to one. */
+static void write_member(json_writer *w, const char *key, size_t key_len, const json_val *v)
+{
+    const json_val *child;
+    const char *k;
+    size_t i;
+
+    if (strlen(key) != key_len) {
+        json_put_keyn(w, key, key_len);
+        write_by_calls(w, v, true);
+        return;
+    }
+    switch (json_get_type(v)) {
+    case JSON_TYPE_NULL:
+        json_add_null(w, key);
+        break;
+    case JSON_TYPE_BOOL:
+        json_add_bool(w, key, json_get_bool(v));
+        break;
+    case JSON_TYPE_NUM:
+        if (json_get_str(v) != NULL)
+            json_add_raw(w, key, json_get_str(v), json_get_len(v));
+        else if (json_is_int(v))
+            json_add_int(w, key, json_get_int(v));
+        else if (json_is_uint(v))
+            json_add_uint(w, key, json_get_uint(v));
+        else
+            json_add_real(w, key, json_get_real(v));
+        break;
+    case JSON_TYPE_STR:
+        if (strlen(json_get_str(v)) == json_get_len(v))
+            json_add_str(w, key, json_get_str(v));
+        else
+            json_add_strn(w, key, json_get_str(v), json_get_len(v));
+        break;
+    case JSON_TYPE_ARR:
+        json_add_arr(w, key);
+        json_arr_foreach(v, i, child)
+            write_by_calls(w, child, true);
+        json_end_arr(w);
+        break;
+    case JSON_TYPE_OBJ:
+        json_add_obj(w, key);
+        json_obj_foreach(v, i, k, child)
+            write_member(w, k, json_get_len(child - 1), child);
+        json_end_obj(w);
+        break;
+    }
+}
+
+/* Write `v` with one call for each value and each key, or, with `members`,
+ * with one call for each member of an object. */
+static void write_by_calls(json_writer *w, const json_val *v, bool members)
 {
     const json_val *child;
     const char *k;
@@ -140,19 +195,26 @@ static void write_by_calls(json_writer *w, const json_val *v)
             json_put_real(w, json_get_real(v));
         break;
     case JSON_TYPE_STR:
-        json_put_strn(w, json_get_str(v), json_get_len(v));
+        if (members && strlen(json_get_str(v)) == json_get_len(v))
+            json_put_str(w, json_get_str(v));
+        else
+            json_put_strn(w, json_get_str(v), json_get_len(v));
         break;
     case JSON_TYPE_ARR:
         json_begin_arr(w);
         json_arr_foreach(v, i, child)
-            write_by_calls(w, child);
+            write_by_calls(w, child, members);
         json_end_arr(w);
         break;
     case JSON_TYPE_OBJ:
         json_begin_obj(w);
         json_obj_foreach(v, i, k, child) {
-            json_put_keyn(w, k, json_get_len(child - 1));   /* the key is the value before */
-            write_by_calls(w, child);
+            if (members) {
+                write_member(w, k, json_get_len(child - 1), child);
+            } else {
+                json_put_keyn(w, k, json_get_len(child - 1));   /* the key is the value before */
+                write_by_calls(w, child, false);
+            }
         }
         json_end_obj(w);
         break;
@@ -176,9 +238,13 @@ static char *write_val(const json_val *v, uint32_t wflags, size_t *len)
     copy = malloc(*len + 1);
     memcpy(copy, text, *len + 1);
 
-    /* the same text comes out of single calls */
+    /* the same text comes out of single calls, and of a call for each member */
     json_writer_reset(w);
-    write_by_calls(w, v);
+    write_by_calls(w, v, false);
+    text = json_writer_data(w, &n);
+    ENSURE(text != NULL && n == *len && memcmp(text, copy, n) == 0);
+    json_writer_reset(w);
+    write_by_calls(w, v, true);
     text = json_writer_data(w, &n);
     ENSURE(text != NULL && n == *len && memcmp(text, copy, n) == 0);
     json_writer_clear(w);

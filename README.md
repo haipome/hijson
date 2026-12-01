@@ -1,10 +1,10 @@
 # hijson
 
-A small JSON library for C: one header and one source file, about 2,500 lines together, with no dependency other than the standard library.
+A small JSON library for C: one header and one source file, about 3,000 lines together, with no dependency other than the standard library.
 
 Reading parses a text into an immutable tree of values and returns its root. Every value and every string belongs to the root and is released by a single `json_free()`. Writing goes through a `json_writer` that emits text directly, without building a tree first.
 
-The API is in the style of jansson, with every name starting with `json_`. It is about ten times faster than jansson on the messages a server exchanges, mostly because a whole tree costs a few allocations instead of one per value, and a message is written without building a tree at all. hijson does not try to be the fastest library: yyjson parses 1.5 to 6 times faster still, and is ten times the size.
+The API is in the style of jansson, with every name starting with `json_`. On the messages a server exchanges it is about twenty times faster than jansson and about as fast as yyjson: a small message is parsed with a single allocation instead of one per value, and a message is written without building a tree at all. On large files yyjson, which is seven times the size, is still 1.1 to 2 times faster, and 6 to 10 times where the numbers are reals of 15 to 17 digits.
 
 The parser is strict. It accepts RFC 8259 JSON in UTF-8 and nothing else.
 
@@ -168,7 +168,7 @@ A failed parse returns NULL and fills in the `json_err` it was given: `code`, th
 
 **Threads.** The library has no global state. Parsed values can be read from several threads at once. A writer belongs to one thread at a time.
 
-**Nesting.** Arrays and objects can be nested 64 levels deep, which is far more than messages and configuration files use; `JSON_MAX_DEPTH` changes the limit. Nesting is followed by recursion, which takes about 200 bytes of stack for each level: 13 KB at 64 levels, and about 100 KB if the limit is raised to 512.
+**Nesting.** Arrays and objects can be nested 64 levels deep, which is far more than messages and configuration files use; `JSON_MAX_DEPTH` changes the limit. The parser does not recurse: it takes about 2 KB of stack whatever the text is, and 5.5 KB if the limit is raised to 512. Writing a parsed value back with `json_put_val()` follows the nesting by recursion, about 110 bytes of stack for each level: 7 KB at 64 levels.
 
 **Memory.** A parsed value takes 16 bytes, and `json_parse()` keeps a copy of the text next to the values. Together that is 2 to 4 times the size of an ordinary text. The worst case is an array of single digits, `[1,1,1,...]`: 9 times the size of the text once parsed, and for a moment up to 25 times while it is parsed. A server that accepts JSON from outside should limit the size of a text with this in mind.
 
@@ -176,9 +176,9 @@ A failed parse returns NULL and fills in the `json_err` it was given: `code`, th
 
 **Structures in the header.** `struct json_val` and `struct json_writer` are defined in `hijson.h`, and the queries (`json_is_xxx()`, `json_get_xxx()`, `json_arr_xxx()`, `json_obj_xxx()`) are inline functions, so reading a field of a parsed value costs no function call. The fields are for the library: use the functions.
 
-**Large objects.** The index of an object with more than 64 keys is a hash table that the parser puts behind its members. It takes 6 to 12 bytes for each key, and about a fifth more time to parse such an object. The hash is no secret: when the keys of an object are chosen to fall on the same slot, the parser leaves the index out and the object is searched key by key, so such a text costs no more than it did without the index.
+**Large objects.** The index of an object with more than 64 keys is a hash table that the parser puts behind its members. It takes 6 to 12 bytes for each key, and about a third more time to parse such an object. The hash is no secret: when the keys of an object are chosen to fall on the same slot, the parser leaves the index out and the object is searched key by key, so such a text costs no more than it did without the index.
 
-**Build-time options.** `JSON_MAX_DEPTH` changes the nesting limit (64 by default). It sizes `json_writer`, so define it for the whole project. `JSON_MALLOC`, `JSON_REALLOC` and `JSON_FREE` replace the allocator; define them when compiling `hijson.c`. `JSON_INDEX_MIN` is the number of keys above which an object gets its index (64 by default); it is also defined when compiling `hijson.c`.
+**Build-time options.** `JSON_MAX_DEPTH` changes the nesting limit (64 by default). It sizes `json_writer`, so define it for the whole project. `JSON_MALLOC`, `JSON_REALLOC` and `JSON_FREE` replace the allocator; define them when compiling `hijson.c`. `JSON_INDEX_MIN` is the number of keys above which an object gets its index (64 by default); it is also defined when compiling `hijson.c`. So is `JSON_PLAIN_C`, which leaves out what is not C99: with gcc and clang the library uses a few builtins of the compiler, and SSE2 on x86, to look at several bytes at once. Other compilers get the plain code without asking. The results are the same either way.
 
 **Keys with `\u0000`.** `json_obj_key()` returns a C string, so a key that contains `\u0000` appears cut at that point. Looking such a key up with `json_obj_getn()` and writing it back with `json_put_val()` both work.
 
@@ -212,9 +212,9 @@ A server does three different things with JSON: it builds a message from fields,
 
 | | hijson | jansson 2.14 | yyjson |
 |---|--------|--------------|--------|
-| Build a reply of 250 bytes from fields | 305 | 3680 | 260 |
-| Parse a request of 239 bytes and read 6 fields | 395 | 5010 | 190 |
-| Parse 250 bytes, change one field, write them back | 705 | 8170 | 585 |
+| Build a reply of 250 bytes from fields | 195 | 3540 | 265 |
+| Parse a request of 239 bytes and read 6 fields | 215 | 5120 | 195 |
+| Parse 250 bytes, change one field, write them back | 450 | 7940 | 585 |
 
 `make bench` measures the hijson column; the messages are in `bench/bench.c`. For the first row jansson and yyjson build a tree and then write it. For the third, jansson changes the parsed tree, and yyjson copies the parsed document into one that can be changed.
 
@@ -222,20 +222,20 @@ For large texts, throughput in MB/s, as parse / write back. Parsing includes fre
 
 | File | hijson | jansson 2.14 | jansson master | yyjson |
 |------|--------|--------------|----------------|--------|
-| twitter.json (mostly strings) | 1160 / 1770 | 62 / 140 | 62 / 147 | 2300 / 2870 |
-| citm_catalog.json (mostly structure) | 1480 / 880 | 93 / 81 | 85 / 83 | 2210 / 1880 |
-| a list of 60,000 trades with short decimals | 535 / 390 | 31 / 57 | 28 / 108 | 790 / 660 |
-| canada.json (coordinates of 15 to 17 digits) | 125 / 76 | 37 / 43 | 31 / 104 | 795 / 740 |
+| twitter.json (mostly strings) | 1525 / 2140 | 60 / 162 | 62 / 162 | 2320 / 3000 |
+| citm_catalog.json (mostly structure) | 1710 / 1015 | 82 / 83 | 86 / 84 | 2260 / 2010 |
+| a list of 60,000 trades with short decimals | 680 / 420 | 31 / 58 | 27 / 111 | 765 / 675 |
+| canada.json (coordinates of 15 to 17 digits) | 126 / 74 | 39 / 42 | 31 / 102 | 783 / 721 |
 
 `make bench FILES="a.json b.json"` measures hijson on files of your own.
 
 Writing back is not the same work as building a text from fields. A parsed value is in order by construction, so it is written without the checks on the order of calls. A string that had nothing to unescape is also known to need no escaping, and is copied as it is. This is one reason why a buffer parsed in place must not be changed before `json_free()`.
 
-Looking a key up takes 12 ns in an object of 8 keys, 20 ns with 32 keys and 28 ns with 64. Above that the index takes over: 11 ns with 128 keys, 12 ns with 1,024 and 21 ns with 16,384, where a search key by key would take thousands. The index costs a fifth more time when such an object is parsed, and earns it back from about ten lookups in the same object: parsing an object of 1,024 keys and looking up 64 of them takes 31 microseconds with the index and 64 without, looking up one takes 29 and 25.
+Looking a key up takes 10 ns in an object of 8 keys, 17 ns with 32 keys and 27 ns with 64. Above that the index takes over: 12 ns with 128 keys, 12 ns with 1,024 and 21 ns with 16,384, where a search key by key would take thousands. The index costs a third more time when such an object is parsed, and earns it back from about ten lookups in the same object: parsing an object of 1,024 keys and looking up 64 of them takes 20 microseconds with the index and 53 without, looking up one takes 19 and 14.
 
 Measured in December 2026 with gcc 13 at `-O2` on one virtual machine (Xeon, 2.1 GHz, shared), taking the best run of each. Results moved by about 15% between runs, so a difference smaller than that means nothing. `make compare` runs the three libraries side by side on your own machine.
 
-The one case where hijson is behind jansson is writing canada.json against jansson master, which has a dedicated algorithm for printing doubles. hijson prints a double that needs 16 or 17 significant digits with `snprintf()`. This is left as it is on purpose: a number that needs that much precision is usually sent as a string.
+Where hijson is far behind is canada.json. A number of more than 15 significant digits is read with `strtod()`, and a double that needs 16 or 17 is printed with `snprintf()`. yyjson has algorithms of its own for both, and jansson master has one for printing, which makes this the one case where jansson writes faster than hijson. It is left as it is on purpose: a number that needs that much precision is usually sent as a string.
 
 ## Example
 
@@ -256,11 +256,11 @@ make bench                              # timings, see Performance
 make compare YYJSON=<dir>               # the same next to jansson and yyjson
 ```
 
-- The unit tests cover every function, 1613 checks in all. They run a second time with an index on every object, however small. Reals are also read and written under two locales that `make test` builds for the purpose: one with a decimal comma, one whose decimal point is two bytes long.
-- `tests/test_index.c` reaches inside `hijson.c` for what cannot be seen from outside: which objects have an index, that keys made to collide lose it and are still found, and that the test the writer makes on eight bytes of a string at a time agrees with the one made byte by byte.
+- The unit tests cover every function, 1620 checks in all. They run a second time with an index on every object, however small, and a third time with `JSON_PLAIN_C`. Reals are also read and written under two locales that `make test` builds for the purpose: one with a decimal comma, one whose decimal point is two bytes long.
+- `tests/test_index.c` reaches inside `hijson.c` for what cannot be seen from outside: which objects have an index, that keys made to collide lose it and are still found, that the test the writer makes on eight bytes of a string at a time agrees with the one made byte by byte, and that the quick check of a UTF-8 character of two or three bytes agrees with the full one.
 - The out-of-memory tests fail each allocation of the parser and of the writer in turn, and check that the error is reported and nothing leaks.
 - Of [JSONTestSuite](https://github.com/nst/JSONTestSuite), all 95 files that must be accepted are accepted and all 188 that must be rejected are rejected.
-- `tests/fuzz.c` checks that the three ways to parse agree, that whatever was parsed can be written and parses back to the same text, that writing it in one call gives the same text as writing it one value at a time, and that looking a key up gives the first member with that key, with an index or without. It works with libFuzzer, and has a mutator of its own for when libFuzzer is not available.
+- `tests/fuzz.c` checks that the three ways to parse agree, that whatever was parsed can be written and parses back to the same text, that writing it in one call gives the same text as writing it one value at a time and as writing its members with `json_add_xxx()`, and that looking a key up gives the first member with that key, with an index or without. It works with libFuzzer, and has a mutator of its own for when libFuzzer is not available.
 
 ## License
 

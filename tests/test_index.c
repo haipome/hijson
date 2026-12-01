@@ -153,6 +153,34 @@ static void test_words(void)
     CHECK(!word_has_special(w));    /* the neighbours of what is special */
 }
 
+/* utf8_len() against utf8_decode(), which is tested from outside: every
+ * first, second and third byte, with a few fourth ones, where there is room
+ * to look at four bytes at once and where there is not. */
+static void test_utf8_len(void)
+{
+    static const unsigned char last[] = {0x00, 0x7f, 0x80, 0xa9, 0xbf, 0xc3, 0xff};
+    unsigned char s[8];
+    unsigned b0, b1, b2, k;
+    size_t wrong = 0;
+
+    memset(s, 'a', sizeof(s));
+    for (b0 = 0x80; b0 < 0x100; b0++) {
+        for (b1 = 0; b1 < 0x100; b1++) {
+            for (b2 = 0; b2 < 0x100; b2 += (b2 >= 0x7e && b2 < 0xc2) ? 1 : 5) {
+                s[0] = (unsigned char)b0, s[1] = (unsigned char)b1, s[2] = (unsigned char)b2;
+                for (k = 0; k < sizeof(last); k++) {
+                    s[3] = last[k];
+                    wrong += utf8_len((char *)s, (char *)s + 4) != utf8_decode((char *)s, (char *)s + 4, NULL);
+                }
+                wrong += utf8_len((char *)s, (char *)s + 3) != utf8_decode((char *)s, (char *)s + 3, NULL);
+                wrong += utf8_len((char *)s, (char *)s + 2) != utf8_decode((char *)s, (char *)s + 2, NULL);
+                wrong += utf8_len((char *)s, (char *)s + 1) != 0;
+            }
+        }
+    }
+    CHECK(wrong == 0);
+}
+
 int main(void)
 {
     static const char *const families[] = {"%u", "k%u", "field_%04u", "user.name.%u", "%08x", "%ux"};
@@ -235,6 +263,7 @@ int main(void)
 
     test_same_hash();
     test_words();
+    test_utf8_len();
 
     printf("%s\n", failures ? "FAILED" : "index of large objects ok");
     return failures != 0;

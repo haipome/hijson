@@ -969,6 +969,141 @@ static void test_string_lengths(void)
     free_writer(w);
 }
 
+/*
+ * The parser reads several bytes at once where the text is long enough: 16
+ * of a string or of indentation, 8 digits. Here the text ends right after a
+ * string, a number or spaces of every length, in a buffer that ends with
+ * it, so that a byte read too far is a byte outside the buffer.
+ */
+static void test_text_ends(void)
+{
+    int bad = 0;
+    size_t n, k;
+
+    for (n = 0; n <= 80; n++) {
+        for (k = 0; k < 6; k++) {
+            /* k: a string; a string in an array; digits; digits in an
+             * array; a number and spaces; an array, spaces inside */
+            size_t len = n + (k == 0 ? 2 : k == 1 ? 4 : k == 2 ? 0 : k == 3 ? 2 : k == 4 ? 1 : 3);
+            char *buf, *p;
+            json_val *root;
+            const json_val *v;
+            json_err err;
+            bool ok;
+
+            if ((k == 2 || k == 3) && (n == 0 || n > 40))
+                continue;
+            p = buf = malloc(len + 1);
+            if (k == 1 || k == 3 || k == 5)
+                *p++ = '[';
+            if (k == 0 || k == 1)
+                *p++ = '"';
+            if (k == 4 || k == 5)
+                *p++ = '7';
+            memset(p, k <= 1 ? 'x' : k <= 3 ? '1' : ' ', n);
+            p += n;
+            if (k == 0 || k == 1)
+                *p++ = '"';
+            if (k == 1 || k == 3 || k == 5)
+                *p++ = ']';
+            *p = '\0';
+            ok = (size_t)(p - buf) == len;
+
+            root = json_parse_inplace(buf, len, 0, &err);
+            v = k == 1 || k == 3 || k == 5 ? json_arr_get(root, 0) : root;
+            if (k <= 1) {
+                ok = ok && json_get_len(v) == n && strlen(json_get_str(v)) == n &&
+                     (n == 0 || (json_get_str(v)[0] == 'x' && json_get_str(v)[n - 1] == 'x'));
+            } else if (k <= 3) {
+                /* n ones: an integer while they fit in 64 bits, which 20
+                 * of them still do, and a real beyond */
+                double want = 0;
+                size_t i;
+
+                for (i = 0; i < n; i++)
+                    want = want * 10 + 1;
+                ok = ok && json_is_num(v) && (n <= 20) == json_is_uint(v) &&
+                     (n > 15 || json_get_real(v) == want) &&
+                     (n > 20 || json_get_uint(v) % 10 == 1);
+            } else {
+                ok = ok && json_get_int(v) == 7;
+            }
+            bad += !ok;
+            json_free(root);
+            free(buf);
+        }
+    }
+    CHECK(bad == 0);
+}
+
+/* Integers of every number of digits inside an array, where they are read
+ * eight digits at a time and without a call, against strtoull(). */
+static void test_integer_digits(void)
+{
+    char text[128];
+    uint64_t state = 88172645463325252u;
+    int bad = 0;
+    int digits, i, neg;
+
+    for (digits = 1; digits <= 19; digits++) {
+        for (i = 0; i < 400; i++) {
+            for (neg = 0; neg < 2; neg++) {
+                char *p = text;
+                json_val *root;
+                const json_val *v;
+                uint64_t want;
+                int d;
+
+                *p++ = '[';
+                if (neg)
+                    *p++ = '-';
+                for (d = 0; d < digits; d++) {
+                    state ^= state << 13, state ^= state >> 7, state ^= state << 17;
+                    *p++ = (char)('0' + (d == 0 ? 1 + state % 9 : i % 7 == 0 ? 9 : state % 10));
+                }
+                strcpy(p, i % 3 == 0 ? "]" : i % 3 == 1 ? " , 5]" : ",12345678]");
+                want = strtoull(text + 1 + neg, NULL, 10);
+                root = json_parse(text, strlen(text), 0, NULL);
+                v = json_arr_get(root, 0);
+                if (!neg)
+                    bad += !json_is_uint(v) || json_get_uint(v) != want;
+                else if (want <= (uint64_t)INT64_MAX)
+                    bad += !json_is_int(v) || json_get_int(v) != -(int64_t)want;
+                else
+                    bad += !json_is_real(v) || json_get_real(v) != -(double)want;
+                bad += json_arr_size(root) != (i % 3 == 0 ? 1u : 2u);
+                json_free(root);
+            }
+        }
+    }
+    CHECK(bad == 0);
+
+    /* Eight bytes that begin with a digit and end with one, and are not all
+     * digits: an exponent or a point is among them. */
+    bad = 0;
+    for (digits = 1; digits <= 6; digits++) {
+        for (i = 0; i < 3; i++) {
+            char *p = text;
+            json_val *root;
+            int d;
+
+            *p++ = '[';
+            for (d = 0; d < digits; d++)
+                *p++ = (char)('1' + d);
+            *p++ = "eE."[i];
+            for (d = digits + 1; d < 7; d++)
+                *p++ = '0';
+            strcpy(p, "3,77777777]");
+            root = json_parse(text, strlen(text), 0, NULL);
+            bad += !json_is_real(json_arr_get(root, 0)) ||
+                   json_get_real(json_arr_get(root, 0)) != strtod(text + 1, NULL) ||
+                   json_get_uint(json_arr_get(root, 1)) != 77777777;
+            json_free(root);
+        }
+    }
+    CHECK(bad == 0);
+}
+
 /* Containers of every size around the sizes of the blocks that hold them,
  * and one that is far larger than any block before it. */
 static void test_container_sizes(void)
@@ -1268,11 +1403,41 @@ static void test_depth(void)
     CHECK(doc == NULL && err.code == JSON_ERR_DEPTH);
 
     free(text);
-    text = malloc(n * 5);
+    text = malloc(n * 6 + 16);
     for (depth = 0; depth < n; depth++)
         memcpy(text + depth * 5, "{\"a\":", 5);
     doc = json_parse(text, n * 5, 0, &err);
     CHECK(doc == NULL && err.code == JSON_ERR_DEPTH);
+
+    /* Objects all the way down, each with its key waiting on the stack of
+     * the parser when the next one opens, and a value at the bottom. */
+    memcpy(text + JSON_MAX_DEPTH * 5, "7", 1);
+    memset(text + JSON_MAX_DEPTH * 5 + 1, '}', JSON_MAX_DEPTH);
+    doc = json_parse(text, JSON_MAX_DEPTH * 6 + 1, 0, &err);
+    for (v = doc, depth = 0; json_is_obj(v); v = json_obj_get(v, "a"))
+        depth++;
+    CHECK(doc != NULL && depth == JSON_MAX_DEPTH && json_get_int(v) == 7);
+    json_free(doc);
+
+    /* The same with more before each: a key and a value, then a key and an
+     * array in which the next object is the third item. */
+    free(text);
+    text = malloc((size_t)JSON_MAX_DEPTH * 40 + 16);
+    {
+        char *p = text;
+        size_t levels = JSON_MAX_DEPTH / 2, i;
+
+        for (i = 0; i < levels; i++)
+            p += sprintf(p, "{\"x\":1,\"a\":[2,3,");
+        p += sprintf(p, "\"end\"");
+        for (i = 0; i < levels; i++)
+            p += sprintf(p, ",4]}");
+        doc = json_parse(text, (size_t)(p - text), 0, &err);
+        for (v = doc, depth = 0; json_is_obj(v); v = json_arr_get(json_obj_get(v, "a"), 2))
+            depth++;
+        CHECK(doc != NULL && depth == levels && json_get_len(v) == 3);
+        json_free(doc);
+    }
     free(text);
 
     w = new_writer(0);
@@ -1541,6 +1706,98 @@ static void build_sample(json_writer *w)
 }
 
 /* Writers that are not on the heap, and text in memory of the caller. */
+/* A parsed value written where the first buffer of the writer ends: members
+ * whose text is as long as it can be, at every distance from that end. */
+static void test_writer_val_room(void)
+{
+    static const char *const tails[] = {
+        ",\"m\":18446744073709551615}",
+        ",\"m\":-9223372036854775808}",
+        ",\"m\":\"0123456789abcdefghij\"}",
+        ",\"m\":false,\"n\":null}",
+        ",\"m\":[18446744073709551615,-9223372036854775808,true,\"s\",1.5]}",
+        ",\"e\\n\":18446744073709551615,\"m\":\"e\\n\"}",
+    };
+    char text[1200];
+    size_t t, n, len, wrong = 0;
+    json_writer w;
+    json_val *doc;
+
+    for (t = 0; t < sizeof(tails) / sizeof(tails[0]); t++) {
+        for (n = 940; n < 1040; n++) {
+            memcpy(text, "{\"k\":\"", 6);
+            memset(text + 6, 'a', n);
+            text[6 + n] = '"';
+            strcpy(text + 7 + n, tails[t]);
+            len = strlen(text);
+            doc = json_parse(text, len, 0, NULL);
+            json_writer_init(&w, 0);
+            json_put_val(&w, doc);
+            wrong += doc == NULL || strcmp(text_of(&w), text) != 0;
+            json_writer_clear(&w);
+            json_free(doc);
+        }
+    }
+    CHECK(wrong == 0);
+}
+
+/*
+ * A member written in one call takes a shorter way through the writer than
+ * a key and a value written in two. Both must give the same text, and fail
+ * alike, for keys of every length, with and without something to escape, in
+ * buffers that have room for all of it, for some of it and for none.
+ */
+static void test_writer_add_like_put(void)
+{
+    static const char *const odd[] = {"", "\"", "\n", "\xc3\xa9"};
+    char key[64], one[256], two[256];
+    json_writer a, b;
+    size_t n, k, room;
+    int pretty;
+    int bad = 0;
+
+    for (n = 0; n <= 40; n++) {
+        for (k = 0; k < sizeof(odd) / sizeof(odd[0]); k++) {
+            memset(key, 'k', n);
+            strcpy(key + n, odd[k]);
+            if (n > 2 && k > 0) {   /* and something to escape in the middle */
+                size_t odd_len = strlen(odd[k]);
+
+                memmove(key + n / 2 + odd_len, key + n / 2, n - n / 2 + odd_len + 1);
+                memcpy(key + n / 2, odd[k], odd_len);
+            }
+            for (pretty = 0; pretty < 2; pretty++) {
+                for (room = 0; room <= 200; room += room < 100 ? 1 : 50) {
+                    const char *ta, *tb;
+                    size_t la = 0, lb = 0;
+
+                    json_writer_init_buf(&a, one, room, pretty ? JSON_WRITE_PRETTY : 0);
+                    json_writer_init_buf(&b, two, room, pretty ? JSON_WRITE_PRETTY : 0);
+                    json_begin_obj(&a);
+                    json_begin_obj(&b);
+                    json_add_int(&a, key, -12);
+                    json_put_key(&b, key), json_put_int(&b, -12);
+                    json_add_str(&a, key, key);
+                    json_put_key(&b, key), json_put_str(&b, key);
+                    json_add_arr(&a, key);
+                    json_put_key(&b, key), json_begin_arr(&b);
+                    json_end_arr(&a);
+                    json_end_arr(&b);
+                    json_add_null(&a, key);
+                    json_put_key(&b, key), json_put_null(&b);
+                    json_end_obj(&a);
+                    json_end_obj(&b);
+                    ta = json_writer_data(&a, &la);
+                    tb = json_writer_data(&b, &lb);
+                    bad += json_writer_error(&a) != json_writer_error(&b) || (ta == NULL) != (tb == NULL) ||
+                           la != lb || (ta != NULL && memcmp(ta, tb, la) != 0);
+                }
+            }
+        }
+    }
+    CHECK(bad == 0);
+}
+
 static void test_writer_own(void)
 {
     static const char want[] = "{\"id\":42,\"name\":\"hi\\n\",\"list\":[1.5,null]}";
@@ -2617,6 +2874,8 @@ int main(void)
     test_string_pieces();
     test_write_back();
     test_cstrings();
+    test_text_ends();
+    test_integer_digits();
     test_container_sizes();
     test_free();
     test_errors();
@@ -2626,6 +2885,8 @@ int main(void)
     test_inplace();
     test_writer_basic();
     test_writer_add();
+    test_writer_add_like_put();
+    test_writer_val_room();
     test_writer_own();
     test_writer_pretty();
     test_writer_strings();
