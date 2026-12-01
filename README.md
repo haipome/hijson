@@ -210,22 +210,22 @@ Not provided: changing a tree in place, reference counting, `json_pack()` and `j
 
 A server does three different things with JSON: it builds a message from fields, it parses a message and reads some fields, and sometimes it passes a parsed message on with a change. They cost differently, so they are measured separately. Time for one message, in nanoseconds:
 
-| | hijson | jansson 2.14 | yyjson |
-|---|--------|--------------|--------|
-| Build a reply of 250 bytes from fields | 195 | 3540 | 265 |
-| Parse a request of 239 bytes and read 6 fields | 215 | 5120 | 195 |
-| Parse 250 bytes, change one field, write them back | 450 | 7940 | 585 |
+| | hijson | jansson | yyjson |
+|---|--------|---------|--------|
+| Build a reply of 250 bytes from fields | 195 | 3380 | 265 |
+| Parse a request of 239 bytes and read 6 fields | 215 | 4970 | 195 |
+| Parse 250 bytes, change one field, write them back | 450 | 8150 | 585 |
 
 `make bench` measures the hijson column; the messages are in `bench/bench.c`. For the first row jansson and yyjson build a tree and then write it. For the third, jansson changes the parsed tree, and yyjson copies the parsed document into one that can be changed.
 
 For large texts, throughput in MB/s, as parse / write back. Parsing includes freeing the result; writing back produces compact text from the parsed values.
 
-| File | hijson | jansson 2.14 | jansson master | yyjson |
-|------|--------|--------------|----------------|--------|
-| twitter.json (mostly strings) | 1525 / 2140 | 60 / 162 | 62 / 162 | 2320 / 3000 |
-| citm_catalog.json (mostly structure) | 1710 / 1015 | 82 / 83 | 86 / 84 | 2260 / 2010 |
-| a list of 60,000 trades with short decimals | 680 / 420 | 31 / 58 | 27 / 111 | 765 / 675 |
-| canada.json (coordinates of 15 to 17 digits) | 126 / 74 | 39 / 42 | 31 / 102 | 783 / 721 |
+| File | hijson | jansson | yyjson |
+|------|--------|---------|--------|
+| twitter.json (mostly strings) | 1525 / 2140 | 62 / 162 | 2320 / 3000 |
+| citm_catalog.json (mostly structure) | 1710 / 1015 | 86 / 84 | 2260 / 2010 |
+| a list of 60,000 trades with short decimals | 680 / 420 | 27 / 111 | 765 / 675 |
+| canada.json (coordinates of 15 to 17 digits) | 126 / 74 | 31 / 102 | 783 / 721 |
 
 `make bench FILES="a.json b.json"` measures hijson on files of your own.
 
@@ -233,9 +233,9 @@ Writing back is not the same work as building a text from fields. A parsed value
 
 Looking a key up takes 10 ns in an object of 8 keys, 17 ns with 32 keys and 27 ns with 64. Above that the index takes over: 12 ns with 128 keys, 12 ns with 1,024 and 21 ns with 16,384, where a search key by key would take thousands. The index costs a third more time when such an object is parsed, and earns it back from about ten lookups in the same object: parsing an object of 1,024 keys and looking up 64 of them takes 20 microseconds with the index and 53 without, looking up one takes 19 and 14.
 
-Measured in December 2026 with gcc 13 at `-O2` on one virtual machine (Xeon, 2.1 GHz, shared), taking the best run of each. Results moved by about 15% between runs, so a difference smaller than that means nothing. `make compare` runs the three libraries side by side on your own machine.
+Measured in December 2026 with gcc 13 at `-O2` on one virtual machine (Xeon, 2.1 GHz, shared), taking the best run of each. jansson is its master branch of November 2026, which is 2.15.1 with later changes, and yyjson is 0.13.0. Results moved by about 15% between runs, so a difference smaller than that means nothing. `make compare` runs the three libraries side by side on your own machine.
 
-Where hijson is far behind is canada.json. A number of more than 15 significant digits is read with `strtod()`, and a double that needs 16 or 17 is printed with `snprintf()`. yyjson has algorithms of its own for both, and jansson master has one for printing, which makes this the one case where jansson writes faster than hijson. It is left as it is on purpose: a number that needs that much precision is usually sent as a string.
+Where hijson is far behind is canada.json. A number of more than 15 significant digits is read with `strtod()`, and a double that needs 16 or 17 is printed with `snprintf()`. yyjson has algorithms of its own for both, and jansson has one for printing, which makes this the one case where jansson writes faster than hijson. It is left as it is on purpose: a number that needs that much precision is usually sent as a string.
 
 ## Example
 
