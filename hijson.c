@@ -508,27 +508,39 @@ static bool parse_string(parser *ps, json_val *out)
     return true;
 }
 
-/* Convert the number text [s, s + n) with strtod(). */
-static bool parse_real_slow(parser *ps, const char *s, size_t n, double *out)
+/*
+ * Convert the number text [s, s + n) with strtod(). It follows the locale,
+ * so the '.' is replaced by the decimal point of the locale, which is one
+ * byte in most and more than one in some.
+ */
+static bool parse_real_slow(parser *ps, char *s, size_t n, double *out)
 {
+    const char *point = localeconv()->decimal_point;
+    size_t plen = strlen(point);
+    const char *dot = memchr(s, '.', n);
+    size_t head = dot != NULL ? (size_t)(dot - s) : n;
     char tmp[64];
     char *buf = tmp;
-    char *dot;
+    char *end;
 
-    if (n >= sizeof(tmp)) {
-        buf = JSON_MALLOC(n + 1);
+    if (n + plen >= sizeof(tmp)) {
+        buf = JSON_MALLOC(n + plen + 1);
         if (buf == NULL)
             return fail(ps, JSON_ERR_NOMEM, "out of memory");
     }
-    memcpy(buf, s, n);
+    memcpy(buf, s, head);
+    if (dot != NULL) {
+        memcpy(buf + head, point, plen);
+        memcpy(buf + head + plen, dot + 1, n - head - 1);
+        n = n - 1 + plen;
+    }
     buf[n] = '\0';
-    dot = memchr(buf, '.', n);
-    if (dot != NULL)
-        *dot = *localeconv()->decimal_point;    /* strtod() follows the locale */
-    *out = strtod(buf, NULL);
+    *out = strtod(buf, &end);
+    if (end != buf + n)     /* a wrong value must not pass for a number */
+        fail_at(ps, s, JSON_ERR_NUMBER, "number cannot be converted");
     if (buf != tmp)
         JSON_FREE(buf);
-    return true;
+    return ps->code == JSON_OK;
 }
 
 /* Accumulate the digits of the number text [s, end) into `mant`, watching
@@ -1082,15 +1094,17 @@ static bool w_fail(json_writer *w, int code)
  * The three functions after w_grow() run for every token that is written,
  * so they are inline and only call out when the buffer has to grow.
  */
-static bool w_grow(json_writer *w, size_t need)
+static bool w_grow(json_writer *w, size_t n)
 {
     size_t cap = w->cap ? w->cap : 256;
+    size_t need;
     char *p;
 
     if (w->fixed)
         return w_fail(w, JSON_ERR_NOSPACE);
-    if (need > SIZE_MAX / 2)
-        return w_fail(w, JSON_ERR_NOMEM);   /* doubling would wrap around */
+    if (n >= SIZE_MAX / 2 - w->len)
+        return w_fail(w, JSON_ERR_NOMEM);   /* the sizes below would wrap around */
+    need = w->len + n + 1;
     while (cap < need)
         cap *= 2;
     p = JSON_REALLOC(w->buf, cap);
@@ -1101,12 +1115,11 @@ static bool w_grow(json_writer *w, size_t need)
     return true;
 }
 
-/* Make room for `n` more bytes and a NUL. */
+/* Make room for `n` more bytes and a NUL. `len` is never above `cap`, so
+ * the room that is left can be compared with any `n`. */
 static inline bool w_reserve(json_writer *w, size_t n)
 {
-    size_t need = w->len + n + 1;
-
-    return need <= w->cap || w_grow(w, need);
+    return n < w->cap - w->len || w_grow(w, n);
 }
 
 static inline void w_append(json_writer *w, const char *s, size_t n)
@@ -1278,8 +1291,9 @@ static void w_string(json_writer *w, const char *s, size_t n)
     size_t i = 0;
     char *d;
 
-    /* Whatever the string holds, it takes at least this much room. */
-    if (!w_reserve(w, n + 2))
+    /* Whatever the string holds, it takes at least this much room. A
+     * length that cannot be is refused before 2 is added to it. */
+    if (!w_reserve(w, n) || !w_reserve(w, n + 2))
         return;
     d = w->buf + w->len + 1;
     if (n < 32) {
@@ -1556,7 +1570,8 @@ static bool w_real_plain(json_writer *w, double a, bool neg)
 
 static void w_real(json_writer *w, double d)
 {
-    char tmp[40];
+    char tmp[64];
+    const char *point;
     char *p;
     double a = d < 0 ? -d : d;
     int prec = 15;
@@ -1576,9 +1591,14 @@ static void w_real(json_writer *w, double d)
         if (prec == 17 || strtod(tmp, NULL) == d)
             break;
     }
-    p = strchr(tmp, *localeconv()->decimal_point);  /* snprintf() follows the locale */
-    if (p != NULL)
+    /* snprintf() follows the locale: its decimal point becomes a '.', and
+     * what came after it moves up when the point was more than one byte. */
+    point = localeconv()->decimal_point;
+    p = *point != '\0' ? strstr(tmp, point) : NULL;
+    if (p != NULL) {
         *p = '.';
+        memmove(p + 1, p + strlen(point), strlen(p + strlen(point)) + 1);
+    }
     if (strpbrk(tmp, ".e") == NULL)
         strcat(tmp, ".0");      /* keep it a real when read back */
     w_append(w, tmp, strlen(tmp));
@@ -1629,7 +1649,7 @@ void json_put_raw(json_writer *w, const char *s, size_t len)
 static void w_tree(json_writer *w, const json_val *v)
 {
     bool obj = json_get_type(v) == JSON_TYPE_OBJ;
-    const json_val *kid, *end;
+    size_t n, i;
 
     switch (json_get_type(v)) {
     case JSON_TYPE_NULL:
@@ -1661,20 +1681,19 @@ static void w_tree(json_writer *w, const json_val *v)
     }
     w_putc(w, obj ? '{' : '[');
     w->depth++;
-    kid = v->u.kids;
-    end = kid + (obj ? 2 * len_of(v) : len_of(v));
-    while (kid < end && w->err == JSON_OK) {
-        if (kid != v->u.kids)
+    n = obj ? 2 * len_of(v) : len_of(v);    /* children; none means no pointer to them */
+    for (i = 0; i < n && w->err == JSON_OK; i++) {
+        if (i > 0)
             w_putc(w, ',');
         w_newline(w, w->depth);
         if (obj) {
-            w_parsed_string(w, kid++);
+            w_parsed_string(w, &v->u.kids[i++]);
             if (w->flags & JSON_WRITE_PRETTY)
                 w_append(w, ": ", 2);
             else
                 w_putc(w, ':');
         }
-        w_tree(w, kid++);
+        w_tree(w, &v->u.kids[i]);
     }
     w->depth--;
     if (w->err != JSON_OK)

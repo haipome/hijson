@@ -2054,36 +2054,73 @@ static void test_int_roundtrip(void)
 }
 
 /* Numbers must not depend on the locale's decimal point. */
-static void test_locale(void)
+/* Read and write reals under the first of `names` that is installed and
+ * whose decimal point is not a '.'. Returns false if there is none. */
+static bool locale_case(const char *const *names, size_t point_bytes)
 {
-    static const char *names[] = {"de_DE.UTF-8", "de_DE.utf8", "fr_FR.UTF-8", "de_DE", NULL};
-    const char *text = "[0.1234567890123456789, 1.5e-7]";
-    json_val *doc;
+    const char *text = "[0.1234567890123456789, 1.5e-7, 1.234567890123456789, "
+                       "123456789012345678901234567890, -0.000001234567890123456789]";
+    json_val *doc, *back;
     json_writer *w;
+    size_t len;
     int i;
 
     for (i = 0; names[i] != NULL; i++) {
-        if (setlocale(LC_NUMERIC, names[i]) != NULL)
+        if (setlocale(LC_NUMERIC, names[i]) != NULL &&
+            strlen(localeconv()->decimal_point) == point_bytes &&
+            strcmp(localeconv()->decimal_point, ".") != 0)
             break;
     }
-    if (names[i] == NULL || *localeconv()->decimal_point == '.') {
-        printf("note: no comma-decimal locale installed, locale test skipped\n");
+    if (names[i] == NULL) {
         setlocale(LC_NUMERIC, "C");
-        return;
+        return false;
     }
 
     doc = parse(text);
     CHECK(json_get_real(json_arr_get(doc, 0)) == 0.1234567890123456789);
     CHECK(json_get_real(json_arr_get(doc, 1)) == 1.5e-7);
+    CHECK(json_get_real(json_arr_get(doc, 2)) == 1.234567890123456789);
+    CHECK(json_get_real(json_arr_get(doc, 3)) == 123456789012345678901234567890.0);
+    CHECK(json_get_real(json_arr_get(doc, 4)) == -0.000001234567890123456789);
     w = json_writer_new(0);
     json_put_val(w, doc);
-    CHECK_STR(text_of(w), "[0.12345678901234568,1.5e-07]");
+    CHECK_STR(text_of(w), "[0.12345678901234568,1.5e-07,1.2345678901234567,"
+                          "1.2345678901234568e+29,-1.2345678901234567e-06]");
+
+    /* what was written is JSON again, and gives the same numbers */
+    back = json_parse(text_of(w), strlen(text_of(w)), 0, NULL);
+    CHECK(json_arr_size(back) == 5);
+    for (i = 0; i < 5; i++)
+        CHECK(json_get_real(json_arr_get(back, (size_t)i)) == json_get_real(json_arr_get(doc, (size_t)i)));
+    json_free(back);
+
     json_writer_reset(w);
+    json_begin_arr(w);
     json_put_real(w, 2.5);
-    CHECK_STR(text_of(w), "2.5");
+    json_put_real(w, 0.1 + 0.2);        /* 17 digits, through snprintf() */
+    json_put_real(w, 1e300);
+    json_put_real(w, -1.0 / 3);
+    json_end_arr(w);
+    CHECK_STR(text_of(w), "[2.5,0.30000000000000004,1e+300,-0.3333333333333333]");
+    (void)json_writer_data(w, &len);
+    CHECK(len == strlen("[2.5,0.30000000000000004,1e+300,-0.3333333333333333]"));
     json_writer_free(w);
     json_free(doc);
     setlocale(LC_NUMERIC, "C");
+    return true;
+}
+
+/* strtod() and snprintf() follow the locale, JSON does not. `make test`
+ * builds the two locales used here; elsewhere they may not be installed. */
+static void test_locale(void)
+{
+    static const char *const comma[] = {"de_DE.UTF-8", "de_DE.utf8", "fr_FR.UTF-8", "de_DE", NULL};
+    static const char *const wide[] = {"ps_AF.UTF-8", "ps_AF.utf8", "ps_AF", NULL};
+
+    if (!locale_case(comma, 1))
+        printf("note: no locale with a decimal comma, that test is skipped\n");
+    if (!locale_case(wide, 2))      /* U+066B, two bytes in UTF-8 */
+        printf("note: no locale with a decimal point of two bytes, that test is skipped\n");
 }
 
 /* A document large enough to make every internal array grow many times. */
@@ -2125,6 +2162,7 @@ static void test_extremes(void)
     CHECK(parse_small(99998, "e99999", &code) == 5.0);
     CHECK(parse_small(99999, "e100000", &code) == 5.0);
     CHECK(parse_small(100000, "e100001", &code) == 5.0);
+    CHECK(parse_small(100000, "e100000", &code) == 0.5);
     CHECK(parse_small(100001, "e100000", &code) == 0.05);
     CHECK(parse_small(100001, "e100003", &code) == 50.0);
     CHECK(parse_small(250000, "e250001", &code) == 5.0);
@@ -2170,6 +2208,25 @@ static void test_extremes(void)
     json_writer_init_buf(&w, buf, sizeof(buf), 0);
     json_put_strn(&w, "x", SIZE_MAX / 2 + 10);
     CHECK(json_writer_error(&w) == JSON_ERR_NOSPACE);
+
+    /* a length to which nothing can be added */
+    json_writer_init(&w, 0);
+    json_put_strn(&w, "x", SIZE_MAX);
+    CHECK(json_writer_error(&w) == JSON_ERR_NOMEM);
+    json_writer_reset(&w);
+    json_put_strn(&w, "x", SIZE_MAX - 1);
+    CHECK(json_writer_error(&w) == JSON_ERR_NOMEM);
+    json_writer_reset(&w);
+    json_begin_obj(&w);
+    json_put_keyn(&w, "k", SIZE_MAX);
+    CHECK(json_writer_error(&w) == JSON_ERR_NOMEM);
+    json_writer_reset(&w);
+    json_put_raw(&w, "1", SIZE_MAX);
+    CHECK(json_writer_error(&w) == JSON_ERR_NOMEM);
+    json_writer_reset(&w);
+    json_put_int(&w, 7);                /* and it still works */
+    CHECK_STR(text_of(&w), "7");
+    json_writer_clear(&w);
 }
 
 /* The key of member `i`, in six shapes so that lengths and bytes vary. */

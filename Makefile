@@ -9,9 +9,9 @@ SAN    ?= -fsanitize=address,undefined -fno-sanitize-recover=all
 
 # Unit tests, the same with an index on every object (see hijson.c), the
 # index from the inside, and out-of-memory tests.
-test: build/test build/test_indexed build/test_index build/test_oom
-	./build/test
-	./build/test_indexed
+test: build/test build/test_indexed build/test_index build/test_oom build/locale
+	LOCPATH=$(CURDIR)/build/locale ./build/test
+	LOCPATH=$(CURDIR)/build/locale ./build/test_indexed
 	./build/test_index
 	./build/test_oom
 
@@ -47,6 +47,14 @@ build/example: hijson.c hijson.h example/example.c
 build/bench: hijson.c hijson.h bench/bench.c
 	@mkdir -p build
 	$(CC) -std=c99 -O2 -DNDEBUG -Wall -Wextra -pedantic -I. hijson.c bench/bench.c -o $@
+
+# Two locales for the tests of reals: one with a decimal comma, one whose
+# decimal point is two bytes. Where localedef or its sources are missing,
+# the tests that need them say so and are skipped.
+build/locale:
+	@mkdir -p build/locale
+	-@localedef -i de_DE -f UTF-8 build/locale/de_DE.UTF-8 2>/dev/null
+	-@localedef -i ps_AF -f UTF-8 build/locale/ps_AF.UTF-8 2>/dev/null
 
 build/test: hijson.c hijson.h tests/test.c
 	@mkdir -p build

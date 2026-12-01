@@ -43,7 +43,7 @@ json_free(root);        /* `name` and `tag` are gone with it */
 - **Objects keep the order of their keys.** When a key appears twice, `json_obj_get()` returns the first one. `json_obj_key()` and `json_obj_val()` reach a pair by position, and `json_obj_foreach` walks all of them.
 - **A lookup compares the keys one by one** in an object of up to 64 keys, which is the fastest way for the objects of ordinary messages. A larger object is given an index when it is parsed, and a lookup in it takes about the same time whatever its size.
 - **Strings are NUL-terminated UTF-8.** `json_get_len()` gives the length in bytes, which is needed for a string that contains `\u0000`.
-- **`json_parse()` copies the text.** `json_parse_inplace()` parses a buffer in place instead and saves the copy. It modifies the buffer, the buffer has to outlive the root, and it has to end with a NUL that `len` does not count: `data[len] == '\0'`.
+- **`json_parse()` copies the text.** `json_parse_inplace()` parses a buffer in place instead and saves the copy. It modifies the buffer, which from then on belongs to the values: until `json_free()` it has to stay where it is and must not be changed. It also has to end with a NUL that `len` does not count: `data[len] == '\0'`.
 
 To read a member of an object and check it in the same call:
 
@@ -169,6 +169,8 @@ A failed parse returns NULL and fills in the `json_err` it was given: `code`, th
 
 **Nesting.** Arrays and objects can be nested 64 levels deep, which is far more than messages and configuration files use; `JSON_MAX_DEPTH` changes the limit. Nesting is followed by recursion, which takes about 190 bytes of stack for each level: 12 KB at 64 levels, and close to 100 KB if the limit is raised to 512.
 
+**Locale.** Numbers are read and written with a `.` whatever the locale of the program is. The library never changes the locale.
+
 **Structures in the header.** `struct json_val` and `struct json_writer` are defined in `hijson.h`, and the queries (`json_is_xxx()`, `json_get_xxx()`, `json_arr_xxx()`, `json_obj_xxx()`) are inline functions, so reading a field of a parsed value costs no function call. The fields are for the library: use the functions.
 
 **Large objects.** The index of an object with more than 64 keys is a hash table that the parser puts behind its members. It takes 6 to 12 bytes for each key, and about a fifth more time to parse such an object. The hash is no secret: when the keys of an object are chosen to fall on the same slot, the parser leaves the index out and the object is searched key by key, so such a text costs no more than it did without the index.
@@ -250,7 +252,7 @@ make fuzz CORPUS=<dir> ITER=1000000     # mutation fuzzing from the JSON files i
 make bench                              # timings, see Performance
 ```
 
-- The unit tests cover every function, 1565 checks in all. They run a second time with an index on every object, however small.
+- The unit tests cover every function, 1595 checks in all. They run a second time with an index on every object, however small. Reals are also read and written under two locales that `make test` builds for the purpose: one with a decimal comma, one whose decimal point is two bytes long.
 - `tests/test_index.c` reaches inside `hijson.c` for what cannot be seen from outside: which objects have an index, and that keys made to collide lose it and are still found.
 - The out-of-memory tests fail each allocation of the parser and of the writer in turn, and check that the error is reported and nothing leaks.
 - Of [JSONTestSuite](https://github.com/nst/JSONTestSuite), all 95 files that must be accepted are accepted and all 188 that must be rejected are rejected.
