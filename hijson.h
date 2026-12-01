@@ -94,11 +94,12 @@ typedef enum json_type {
 
 /*
  * A value is 16 bytes: a tag and a payload. The tag keeps the json_type in
- * bits 0-2, the kind of number in bits 3-4, two marks in bits 5 and 6, and
- * a length in bits 8-63: string bytes, array items or object pairs.
+ * bits 0-2, the kind of number in bits 3-4, three marks in bits 5 to 7,
+ * and a length in bits 8-63: string bytes, array items or object pairs.
  *
  * The children of a container are stored contiguously. An array of n items
  * has n children, an object of n pairs has 2n: key, value, key, value ...
+ * A large object has an index of its keys behind them.
  */
 struct json_val {
     uint64_t tag;
@@ -115,6 +116,7 @@ struct json_val {
 #define JSON_TAG_KIND       0x1f    /* the type and the kind of number */
 #define JSON_TAG_ROOT       0x20
 #define JSON_TAG_PLAIN      0x40    /* a string with nothing to escape */
+#define JSON_TAG_INDEX      0x80    /* an object with an index of its keys */
 #define JSON_TAG_LEN_SHIFT  8
 
 #define JSON_KIND_SINT      (JSON_TYPE_NUM | 0 << 3)    /* negative integer, in u.i */
@@ -263,9 +265,12 @@ static inline const json_val *json_arr_get(const json_val *arr, size_t idx)
     return idx < json_arr_size(arr) ? &arr->u.kids[idx] : NULL;
 }
 
-/* Objects. Key order is preserved, lookup is linear, and the first match
- * wins when a key is duplicated. json_obj_key() returns a C string: a key
- * that contains \u0000 appears cut at that point. */
+/* Objects. Key order is preserved, and the first match wins when a key is
+ * duplicated. A lookup compares the keys one by one, which is the fastest
+ * way for the objects of ordinary messages; one with more than 64 keys was
+ * given an index by the parser, and a lookup in it takes the same time
+ * whatever its size. json_obj_key() returns a C string: a key that contains
+ * \u0000 appears cut at that point. */
 static inline size_t json_obj_size(const json_val *obj)
 {
     return json_is_obj(obj) ? (size_t)(obj->tag >> JSON_TAG_LEN_SHIFT) : 0;

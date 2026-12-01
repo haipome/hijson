@@ -649,19 +649,125 @@ static bool parse_number(parser *ps, json_val *out)
     return true;
 }
 
-/* Move the children pushed since `base` to a block and build the container. */
+/* ------------------------------------------------------------------------
+ * The index of a large object
+ *
+ * A lookup compares the key with the keys of the object one after the
+ * other. Up to a dozen keys nothing is faster, and for a few dozen it is
+ * still good. An object with more than JSON_INDEX_MIN pairs gets a hash
+ * table when it is closed, so that a lookup takes the same time whatever
+ * the size. The table follows the children in their block: slots of 32
+ * bits, each holding the number of a pair plus one, or 0 while it is free.
+ * A key takes the first free slot from the one its hash names. A key that
+ * comes a second time ends up behind the first, which is therefore the one
+ * a lookup meets, as in a small object.
+ *
+ * The hash is no secret, so a text can be made of keys that all want the
+ * same slot. Building the table gives up once the keys have cost more
+ * than a few steps each, and the object is then searched like a small one.
+ * Such a text gains nothing over what it could do without the index.
+ * --------------------------------------------------------------------- */
+
+#ifndef JSON_INDEX_MIN
+#define JSON_INDEX_MIN 64
+#endif
+
+static uint32_t hash_key(const char *s, size_t n)
+{
+    const uint64_t mul = 0xD6E8FEB86659FD93ull;
+    uint64_t h = (uint64_t)n * 0x9E3779B97F4A7C15ull;
+    uint64_t w = 0;
+    uint32_t lo, hi;
+
+    for (; n > 8; s += 8, n -= 8) {
+        memcpy(&w, s, 8);
+        h = (h ^ w) * mul;
+        h ^= h >> 32;
+    }
+    w = 0;
+    if (n >= 4) {           /* 4 to 8 bytes are left: two halves that may overlap */
+        memcpy(&lo, s, 4);
+        memcpy(&hi, s + n - 4, 4);
+        w = (uint64_t)hi << 32 | lo;
+    } else if (n > 0) {     /* 1 to 3: the first, the middle and the last */
+        w = (uint64_t)(unsigned char)s[0] | (uint64_t)(unsigned char)s[n >> 1] << 8 |
+            (uint64_t)(unsigned char)s[n - 1] << 16;
+    }
+    h = (h ^ w) * mul;
+    h ^= h >> 32;
+    return (uint32_t)(h * mul >> 32);
+}
+
+/* The slots for `pairs` pairs: a power of two, at most two thirds in use. */
+static size_t index_slots(size_t pairs)
+{
+    size_t slots = 8;
+
+    while (slots < pairs + pairs / 2)
+        slots *= 2;
+    return slots;
+}
+
+/* Build the table behind the `pairs` pairs at `kids`. Returns false if the
+ * keys hash too badly to be worth it. */
+static bool index_build(json_val *kids, size_t pairs)
+{
+    size_t mask = index_slots(pairs) - 1;
+    size_t steps = pairs * 8;       /* a table that works takes about one a key */
+    uint32_t *slots = (uint32_t *)(void *)(kids + pairs * 2);
+    size_t i, at;
+
+    memset(slots, 0, (mask + 1) * sizeof(*slots));
+    for (i = 0; i < pairs; i++) {
+        const json_val *key = &kids[i * 2];
+
+        for (at = hash_key(key->u.str, len_of(key)) & mask; slots[at] != 0; at = (at + 1) & mask) {
+            if (steps-- == 0)
+                return false;
+        }
+        slots[at] = (uint32_t)(i + 1);
+    }
+    return true;
+}
+
+/* Kept out of json_obj_getn(), whose short path is the one for small objects. */
+JSON_NOINLINE
+static const json_val *index_find(const json_val *kids, size_t pairs, const char *key, size_t len)
+{
+    size_t mask = index_slots(pairs) - 1;
+    const uint32_t *slots = (const uint32_t *)(const void *)(kids + pairs * 2);
+    size_t at;
+
+    for (at = hash_key(key, len) & mask; slots[at] != 0; at = (at + 1) & mask) {
+        const json_val *kv = &kids[(size_t)(slots[at] - 1) * 2];
+
+        if (len_of(kv) == len && memcmp(kv->u.str, key, len) == 0)
+            return kv + 1;
+    }
+    return NULL;
+}
+
+/* Move the children pushed since `base` to a block and build the container.
+ * A large object gets room for its index behind them. */
 static bool close_container(parser *ps, size_t base, json_type type, json_val *out)
 {
     size_t n = ps->stack_len - base;
+    size_t pairs = type == JSON_TYPE_OBJ ? n / 2 : 0;
+    size_t room = 0;        /* values taken by the index */
     json_val *kids = NULL;
+    unsigned mark = 0;
 
+    if (pairs > JSON_INDEX_MIN && pairs < UINT32_MAX)
+        room = (index_slots(pairs) * sizeof(uint32_t) + sizeof(json_val) - 1) / sizeof(json_val);
     if (n > 0) {
-        kids = alloc_vals(ps, n);
+        kids = alloc_vals(ps, n + room);
         if (kids == NULL)
             return false;
         memcpy(kids, ps->stack + base, n * sizeof(json_val));
+        if (room > 0 && index_build(kids, pairs))
+            mark = JSON_TAG_INDEX;
     }
-    out->tag = make_tag(type, type == JSON_TYPE_OBJ ? n / 2 : n);
+    out->tag = make_tag((unsigned)type | mark, type == JSON_TYPE_OBJ ? pairs : n);
     out->u.kids = kids;
     ps->stack_len = base;
     ps->depth--;
@@ -926,6 +1032,8 @@ const json_val *json_obj_getn(const json_val *obj, const char *key, size_t len)
 
     if (key == NULL)
         return NULL;
+    if (n > 0 && (obj->tag & JSON_TAG_INDEX))
+        return index_find(obj->u.kids, n, key, len);
     for (i = 0, kv = n ? obj->u.kids : NULL; i < n; i++, kv += 2) {
         if (len_of(kv) == len && memcmp(kv->u.str, key, len) == 0)
             return kv + 1;

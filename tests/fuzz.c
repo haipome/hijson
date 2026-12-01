@@ -12,7 +12,8 @@
  * The harness aborts on any broken invariant:
  *   - the three ways to parse a text agree on accepting it
  *   - every string and raw number is NUL-terminated at its length
- *   - every key of an object can be looked up
+ *   - every key of an object can be looked up, and a lookup returns the
+ *     first member with that key, with or without an index on the object
  *   - whatever was parsed can be written, and the written text parses
  *     back to the same text again, in every output mode
  *   - writing a parsed value in one call gives the same text as writing
@@ -40,10 +41,25 @@
  * looked up by what it returns. Set when the input may hold such a key. */
 static bool nul_in_keys;
 
+/* What a lookup has to return: the value of the first member of `obj` with
+ * this key, found here without the library's help. */
+static const json_val *first_with_key(const json_val *obj, const char *key, size_t len)
+{
+    size_t i;
+
+    for (i = 0; i < json_obj_size(obj); i++) {
+        const json_val *k = json_obj_val(obj, i) - 1;   /* the key is the value before */
+
+        if (json_get_len(k) == len && memcmp(json_get_str(k), key, len) == 0)
+            return k + 1;
+    }
+    return NULL;
+}
+
 /* Touch everything reachable from `v`. */
 static void walk(const json_val *v)
 {
-    size_t i, n;
+    size_t i, n, klen;
     const char *k;
     const json_val *child;
 
@@ -86,6 +102,12 @@ static void walk(const json_val *v)
         json_obj_foreach(v, i, k, child) {
             ENSURE(k != NULL && json_obj_val(v, i) == child);
             ENSURE(nul_in_keys || json_obj_get(v, k) != NULL);
+            /* the first member with the key, and the same for a key cut
+             * short, which is there or not */
+            klen = json_get_len(child - 1);
+            ENSURE(json_obj_getn(v, k, klen) == first_with_key(v, k, klen));
+            if (klen > 0)
+                ENSURE(json_obj_getn(v, k, klen - 1) == first_with_key(v, k, klen - 1));
             walk(child);
         }
         ENSURE(i == n);

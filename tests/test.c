@@ -1998,6 +1998,161 @@ static void test_locale(void)
 }
 
 /* A document large enough to make every internal array grow many times. */
+/* The key of member `i`, in six shapes so that lengths and bytes vary. */
+static size_t make_key(char *key, size_t i)
+{
+    switch (i % 6) {
+    case 0:
+        return (size_t)sprintf(key, "k%zu", i);
+    case 1:
+        return (size_t)sprintf(key, "%zu", i);
+    case 2:
+        return (size_t)sprintf(key, "a_rather_long_key_number_%zu", i);
+    case 3:
+        return (size_t)sprintf(key, "quote\"tab\t%zu", i);          /* escaped in the text */
+    case 4:
+        return (size_t)sprintf(key, "\xe9\x94\xae%zu", i);          /* outside ASCII */
+    default:
+        key[0] = 'n';
+        key[1] = '\0';                                              /* a NUL inside */
+        return 2 + (size_t)sprintf(key + 2, "%zu", i);
+    }
+}
+
+/* Objects on both sides of the size from which the parser adds an index:
+ * a lookup has to give the same answer either way. */
+static void test_large_objects(void)
+{
+    static const size_t sizes[] = {1, 2, 12, 63, 64, 65, 66, 100, 127, 128, 129, 1000, 5000};
+    json_writer *w = json_writer_new(0);
+    json_val *doc;
+    const json_val *v, *inner;
+    const char *text, *str;
+    char key[64];
+    char *copy, *buf;
+    uint64_t u;
+    size_t s, i, j, n, len, klen;
+    int wrong;
+
+    for (s = 0; s < sizeof(sizes) / sizeof(sizes[0]); s++) {
+        n = sizes[s];
+        json_writer_reset(w);
+        json_begin_obj(w);
+        for (i = 0; i < n; i++) {
+            klen = make_key(key, i);
+            json_put_keyn(w, key, klen);
+            json_put_uint(w, i);
+        }
+        json_end_obj(w);
+        text = json_writer_data(w, &len);
+        copy = malloc(len + 1);
+        buf = malloc(len + 1);
+        memcpy(copy, text, len + 1);
+        memcpy(buf, text, len + 1);
+        doc = s % 2 ? json_parse_inplace(buf, len, 0, NULL) : json_parse(copy, len, 0, NULL);
+        CHECK(json_obj_size(doc) == n);
+
+        wrong = 0;
+        for (i = 0; i < n; i++) {
+            klen = make_key(key, i);
+            v = json_obj_getn(doc, key, klen);
+            wrong += v == NULL || v != json_obj_val(doc, i) || json_get_uint(v) != i;
+            wrong += strcmp(json_obj_key(doc, i), key) != 0;        /* the order is kept */
+            key[klen] = '!';                                        /* no key has one */
+            wrong += json_obj_getn(doc, key, klen + 1) != NULL;
+            key[klen - 1] = '!';
+            wrong += json_obj_getn(doc, key, klen) != NULL;
+        }
+        CHECK(wrong == 0);
+        CHECK(json_obj_get(doc, "") == NULL && json_obj_get(doc, "absent") == NULL);
+        CHECK(json_obj_getn(doc, "k0", 1) == NULL && json_obj_get(doc, NULL) == NULL);
+        CHECK(json_obj_get_uint(doc, "k0", &u) == 0 && u == 0);
+
+        json_writer_reset(w);
+        json_put_val(w, doc);                   /* and it is written back as it was */
+        CHECK(strcmp(text_of(w), copy) == 0);
+        json_free(doc);
+        free(copy);
+        free(buf);
+    }
+
+    /* of two equal keys the first one is found, wherever the second one is */
+    json_writer_reset(w);
+    json_begin_obj(w);
+    for (i = 0; i < 200; i++) {
+        sprintf(key, "k%zu", i % 150);          /* k0 to k49 come back at the end */
+        json_add_uint(w, key, i);
+    }
+    json_add_str(w, "", "empty");
+    json_add_str(w, "", "again");
+    json_end_obj(w);
+    doc = parse(text_of(w));
+    CHECK(json_obj_size(doc) == 202);
+    wrong = 0;
+    for (i = 0; i < 150; i++) {
+        sprintf(key, "k%zu", i);
+        v = json_obj_get(doc, key);
+        wrong += v != json_obj_val(doc, i) || json_get_uint(v) != i;
+    }
+    CHECK(wrong == 0);
+    CHECK(json_obj_get_str(doc, "", &str) == 0 && strcmp(str, "empty") == 0);
+    json_free(doc);
+
+    /* one key, many times */
+    json_writer_reset(w);
+    json_begin_obj(w);
+    for (i = 0; i < 300; i++)
+        json_add_uint(w, "same", i + 1);
+    json_end_obj(w);
+    doc = parse(text_of(w));
+    CHECK(json_obj_size(doc) == 300 && json_obj_get(doc, "same") == json_obj_val(doc, 0));
+    CHECK(json_obj_get(doc, "sam") == NULL && json_obj_get(doc, "same!") == NULL);
+    json_free(doc);
+
+    /* large objects inside a large object, directly and in an array */
+    json_writer_reset(w);
+    json_begin_obj(w);
+    for (i = 0; i < 70; i++) {
+        sprintf(key, "k%zu", i);
+        if (i == 5) {
+            json_add_obj(w, key);
+        } else if (i == 6) {
+            json_add_arr(w, key);
+            json_begin_obj(w);
+            json_end_obj(w);
+            json_begin_obj(w);
+        } else {
+            json_add_uint(w, key, i);
+            continue;
+        }
+        for (j = 0; j < 80; j++) {
+            sprintf(key, "in%zu", j);
+            json_add_uint(w, key, 1000 + j);
+        }
+        json_end_obj(w);
+        if (i == 6)
+            json_end_arr(w);
+    }
+    json_end_obj(w);
+    doc = parse(text_of(w));
+    CHECK(json_obj_size(doc) == 70 && json_obj_get_uint(doc, "k69", &u) == 0 && u == 69);
+    wrong = 0;
+    for (i = 0; i < 2; i++) {
+        inner = i ? json_arr_get(json_obj_get(doc, "k6"), 1) : json_obj_get(doc, "k5");
+        wrong += json_obj_size(inner) != 80;
+        for (j = 0; j < 80; j++) {
+            sprintf(key, "in%zu", j);
+            wrong += json_get_uint(json_obj_get(inner, key)) != 1000 + j;
+        }
+        wrong += json_obj_get(inner, "k69") != NULL;    /* a key of the outer one */
+    }
+    CHECK(wrong == 0);
+    CHECK(json_obj_size(json_arr_get(json_obj_get(doc, "k6"), 0)) == 0);
+    CHECK(json_obj_get(json_arr_get(json_obj_get(doc, "k6"), 0), "in0") == NULL);
+    json_free(doc);
+    json_writer_free(w);
+}
+
 static void test_large(void)
 {
     json_writer *w = json_writer_new(0);
@@ -2082,6 +2237,7 @@ int main(void)
     test_real_vs_strtod();
     test_int_roundtrip();
     test_locale();
+    test_large_objects();
     test_large();
 
     printf("%d checks, %d failed\n", checks, failures);

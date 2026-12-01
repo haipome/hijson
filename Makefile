@@ -7,9 +7,12 @@ SAN    ?= -fsanitize=address,undefined -fno-sanitize-recover=all
 
 .PHONY: test example bench conformance fuzz clean
 
-# Unit tests and out-of-memory tests.
-test: build/test build/test_oom
+# Unit tests, the same with an index on every object (see hijson.c), the
+# index from the inside, and out-of-memory tests.
+test: build/test build/test_indexed build/test_index build/test_oom
 	./build/test
+	./build/test_indexed
+	./build/test_index
 	./build/test_oom
 
 # A tour of the API, see example/example.c.
@@ -28,7 +31,8 @@ conformance: build/jcheck
 	@if grep -E '^(n .*/y_|y .*/n_|[!?] )' build/conformance.txt; then exit 1; fi
 	@echo "every y_ file accepted, every n_ file rejected, all output stable"
 
-# Mutation fuzzing with the built-in driver:
+# Mutation fuzzing with the built-in driver. Objects get their index from
+# 3 keys on, so that lookups with and without one are both fuzzed:
 #     make fuzz CORPUS=/path/to/json/files [ITER=1000000] [SEED=1]
 ITER ?= 1000000
 SEED ?= 1
@@ -48,6 +52,14 @@ build/test: hijson.c hijson.h tests/test.c
 	@mkdir -p build
 	$(CC) $(CFLAGS) $(SAN) -I. hijson.c tests/test.c -o $@
 
+build/test_indexed: hijson.c hijson.h tests/test.c
+	@mkdir -p build
+	$(CC) $(CFLAGS) $(SAN) -DJSON_INDEX_MIN=0 -I. hijson.c tests/test.c -o $@
+
+build/test_index: hijson.c hijson.h tests/test_index.c
+	@mkdir -p build
+	$(CC) $(CFLAGS) $(SAN) -I. tests/test_index.c -o $@
+
 build/test_oom: hijson.c hijson.h tests/test_oom.c
 	@mkdir -p build
 	$(CC) $(CFLAGS) $(SAN) -I. tests/test_oom.c -o $@
@@ -58,7 +70,7 @@ build/jcheck: hijson.c hijson.h tests/jcheck.c
 
 build/fuzz: hijson.c hijson.h tests/fuzz.c
 	@mkdir -p build
-	$(CC) $(CFLAGS) $(SAN) -DFUZZ_STANDALONE -I. hijson.c tests/fuzz.c -o $@
+	$(CC) $(CFLAGS) $(SAN) -DFUZZ_STANDALONE -DJSON_INDEX_MIN=2 -I. hijson.c tests/fuzz.c -o $@
 
 clean:
 	rm -rf build
