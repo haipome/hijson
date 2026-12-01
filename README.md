@@ -230,7 +230,7 @@ Writing back is not the same work as building a text from fields. A parsed value
 
 Looking a key up takes 12 ns in an object of 8 keys, 18 ns with 32 keys and 25 ns with 64. Above that the index takes over: 12 ns with 128 keys, 13 ns with 1,024 and 26 ns with 16,384, where a search key by key would take thousands. The index costs a fifth more time when such an object is parsed, and earns it back from about ten lookups in the same object: parsing an object of 1,024 keys and looking up 64 of them takes 32 microseconds with the index and 65 without, looking up one takes 30 and 25.
 
-Measured in December 2026 with gcc 13 at `-O2` on one virtual machine (Xeon, 2.3 GHz, shared), taking the best run of each. Results moved by about 15% between runs, so a difference smaller than that means nothing. The programs for the other libraries are not part of this repository.
+Measured in December 2026 with gcc 13 at `-O2` on one virtual machine (Xeon, 2.3 GHz, shared), taking the best run of each. Results moved by about 15% between runs, so a difference smaller than that means nothing. `make compare` runs the three libraries side by side on your own machine.
 
 The one case where hijson is behind jansson is writing canada.json against jansson master, which has a dedicated algorithm for printing doubles. hijson prints a double that needs 16 or 17 significant digits with `snprintf()`. This is left as it is on purpose: a number that needs that much precision is usually sent as a string.
 
@@ -250,6 +250,7 @@ make test                               # unit tests and out-of-memory tests, un
 make conformance SUITE=<dir>            # JSONTestSuite, <dir> is its test_parsing directory
 make fuzz CORPUS=<dir> ITER=1000000     # mutation fuzzing from the JSON files in <dir>
 make bench                              # timings, see Performance
+make compare YYJSON=<dir>               # the same next to jansson and yyjson
 ```
 
 - The unit tests cover every function, 1603 checks in all. They run a second time with an index on every object, however small. Reals are also read and written under two locales that `make test` builds for the purpose: one with a decimal comma, one whose decimal point is two bytes long.

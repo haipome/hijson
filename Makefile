@@ -2,10 +2,12 @@
 # This Makefile only builds and runs the tests.
 
 CC     ?= cc
-CFLAGS ?= -std=c99 -O1 -g -Wall -Wextra -pedantic
+# The tests use sprintf() on buffers they size themselves, which Apple's
+# headers call deprecated: that one warning is turned off.
+CFLAGS ?= -std=c99 -O1 -g -Wall -Wextra -pedantic -Wno-deprecated-declarations
 SAN    ?= -fsanitize=address,undefined -fno-sanitize-recover=all
 
-.PHONY: test example bench conformance fuzz clean
+.PHONY: test example bench compare conformance fuzz clean
 
 # Unit tests, the same with an index on every object (see hijson.c), the
 # index from the inside, and out-of-memory tests.
@@ -22,6 +24,15 @@ example: build/example
 #     make bench [FILES="a.json b.json"]
 bench: build/bench
 	./build/bench $(FILES)
+
+# The same timings for hijson, jansson and yyjson side by side, see
+# bench/compare.c. jansson has to be installed, and YYJSON is a directory
+# that holds yyjson.c and yyjson.h:
+#     make compare YYJSON=../yyjson/src [FILES="a.json b.json"]
+YYJSON  ?= ../yyjson/src
+JANSSON ?= $(shell pkg-config --cflags --libs jansson 2>/dev/null || echo -ljansson)
+compare: build/compare
+	./build/compare $(FILES)
 
 # Standard conformance. Needs https://github.com/nst/JSONTestSuite:
 #     make conformance SUITE=/path/to/JSONTestSuite/test_parsing
@@ -55,6 +66,11 @@ build/locale:
 	@mkdir -p build/locale
 	-@localedef -i de_DE -f UTF-8 build/locale/de_DE.UTF-8 2>/dev/null
 	-@localedef -i ps_AF -f UTF-8 build/locale/ps_AF.UTF-8 2>/dev/null
+
+build/compare: hijson.c hijson.h bench/compare.h bench/compare.c bench/compare_hijson.c
+	@mkdir -p build
+	$(CC) -std=c99 -O2 -DNDEBUG -I. -I$(YYJSON) hijson.c bench/compare_hijson.c bench/compare.c \
+	    $(YYJSON)/yyjson.c $(JANSSON) -lm -o $@
 
 build/test: hijson.c hijson.h tests/test.c
 	@mkdir -p build
