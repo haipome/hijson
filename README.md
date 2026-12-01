@@ -1,6 +1,6 @@
 # hijson
 
-A small JSON library for C: one header and one source file, about 2,300 lines together, with no dependency other than the standard library.
+A small JSON library for C: one header and one source file, about 2,400 lines together, with no dependency other than the standard library.
 
 Reading parses a text into an immutable tree of values and returns its root. Every value and every string belongs to the root and is released by a single `json_free()`. Writing goes through a `json_writer` that emits text directly, without building a tree first.
 
@@ -141,7 +141,7 @@ With the flag `JSON_PARSE_NUM_RAW` numbers are not converted at all. `json_is_nu
 ```c
 json_val *root = json_parse_file("config.json", 0, &err);
 
-if (json_writer_to_file(w, "config.json") < 0)
+if (json_writer_to_file(&w, "config.json") < 0)
     fprintf(stderr, "cannot write config.json\n");
 ```
 
@@ -159,7 +159,7 @@ A failed parse returns NULL and fills in the `json_err` it was given: `code`, th
 | `JSON_ERR_UTF8` | A string is not valid UTF-8. |
 | `JSON_ERR_DEPTH` | Arrays and objects are nested deeper than `JSON_MAX_DEPTH`. |
 | `JSON_ERR_NUMBER` | A number is too large for a double, or a NaN or an infinity was given to the writer. |
-| `JSON_ERR_USAGE` | The writer was called in an order that cannot produce JSON, or `json_parse_inplace()` was given a buffer that does not end with a NUL. |
+| `JSON_ERR_USAGE` | The writer was called in an order that cannot produce JSON, or `json_parse()` was given NULL for a text, or `json_parse_inplace()` a buffer that does not end with a NUL. |
 | `JSON_ERR_NOSPACE` | The text does not fit in the buffer given to `json_writer_init_buf()`. |
 
 ## Things to know
@@ -168,7 +168,9 @@ A failed parse returns NULL and fills in the `json_err` it was given: `code`, th
 
 **Threads.** The library has no global state. Parsed values can be read from several threads at once. A writer belongs to one thread at a time.
 
-**Nesting.** Arrays and objects can be nested 64 levels deep, which is far more than messages and configuration files use; `JSON_MAX_DEPTH` changes the limit. Nesting is followed by recursion, which takes about 190 bytes of stack for each level: 12 KB at 64 levels, and close to 100 KB if the limit is raised to 512.
+**Nesting.** Arrays and objects can be nested 64 levels deep, which is far more than messages and configuration files use; `JSON_MAX_DEPTH` changes the limit. Nesting is followed by recursion, which takes about 200 bytes of stack for each level: 13 KB at 64 levels, and about 100 KB if the limit is raised to 512.
+
+**Memory.** A parsed value takes 16 bytes, and `json_parse()` keeps a copy of the text next to the values. Together that is 2 to 4 times the size of an ordinary text. The worst case is an array of single digits, `[1,1,1,...]`: 9 times the size of the text once parsed, and for a moment up to 25 times while it is parsed. A server that accepts JSON from outside should limit the size of a text with this in mind.
 
 **Locale.** Numbers are read and written with a `.` whatever the locale of the program is. The library never changes the locale. A program that changes it has to do so while no other thread parses or writes, as with anything else that uses `strtod()` or `printf()`.
 
@@ -254,7 +256,7 @@ make bench                              # timings, see Performance
 make compare YYJSON=<dir>               # the same next to jansson and yyjson
 ```
 
-- The unit tests cover every function, 1604 checks in all. They run a second time with an index on every object, however small. Reals are also read and written under two locales that `make test` builds for the purpose: one with a decimal comma, one whose decimal point is two bytes long.
+- The unit tests cover every function, 1608 checks in all. They run a second time with an index on every object, however small. Reals are also read and written under two locales that `make test` builds for the purpose: one with a decimal comma, one whose decimal point is two bytes long.
 - `tests/test_index.c` reaches inside `hijson.c` for what cannot be seen from outside: which objects have an index, and that keys made to collide lose it and are still found.
 - The out-of-memory tests fail each allocation of the parser and of the writer in turn, and check that the error is reported and nothing leaks.
 - Of [JSONTestSuite](https://github.com/nst/JSONTestSuite), all 95 files that must be accepted are accepted and all 188 that must be rejected are rejected.

@@ -53,8 +53,9 @@ enum {
     JSON_ERR_DEPTH,     /* nesting deeper than JSON_MAX_DEPTH */
     JSON_ERR_NUMBER,    /* number too large for a double, or NaN/Infinity
                            given to the writer */
-    JSON_ERR_USAGE,     /* writer calls in an invalid order, or a buffer
-                           without its NUL given to json_parse_inplace() */
+    JSON_ERR_USAGE,     /* writer calls in an invalid order; json_parse()
+                           given NULL for a text, or json_parse_inplace()
+                           a buffer without its NUL */
     JSON_ERR_NOSPACE    /* writer: the text does not fit in the buffer given
                            to json_writer_init_buf() */
 };

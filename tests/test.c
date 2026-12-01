@@ -113,6 +113,7 @@ static void test_scalars(void)
 {
     json_val *doc;
     const json_val *v;
+    json_err err;
 
     doc = parse("null");
     v = doc;
@@ -139,6 +140,11 @@ static void test_scalars(void)
     EXPECT_FAIL("\xef\xbb\xbf{}", JSON_ERR_SYNTAX);    /* BOM */
     expect_fail_n("null\0", 5, JSON_ERR_SYNTAX, __LINE__);
     CHECK(json_parse(NULL, 0, 0, NULL) == NULL);
+    /* No text at all is an empty text. No text of some length is a mistake
+     * of the caller, such as the result of a writer that failed. */
+    CHECK(json_parse(NULL, 0, 0, &err) == NULL && err.code == JSON_ERR_SYNTAX);
+    CHECK(json_parse(NULL, 5, 0, &err) == NULL && err.code == JSON_ERR_USAGE && err.msg != NULL);
+    CHECK(json_parse(NULL, 5, 0, NULL) == NULL);
 }
 
 static void check_int(const char *text, int64_t want, int line)
@@ -1908,6 +1914,7 @@ static void test_files(void)
     json_val *doc;
     const json_val *root;
     FILE *fp;
+    bool full = true;
     size_t i;
 
     json_begin_obj(w);
@@ -1924,6 +1931,25 @@ static void test_files(void)
     CHECK(json_writer_to_file(w, "/nonexistent-dir/x.json") == -1 && errno != 0);
     CHECK(json_writer_error(w) == JSON_OK);         /* the text is not at fault */
     CHECK(json_writer_to_file(w, path) == 0);       /* and can be written elsewhere */
+
+    /* A full disk, where the system has a file that plays one. This long
+     * text fails when it is written, a short one only when the file is
+     * closed. The writer is not at fault either time. */
+    fp = fopen("/dev/full", "wb");
+    if (fp != NULL) {
+        json_writer small;
+
+        fclose(fp);
+        json_writer_init(&small, 0);
+        json_put_int(&small, 1);
+        errno = 0;
+        full = json_writer_to_file(w, "/dev/full") == -1 && errno == ENOSPC;
+        errno = 0;
+        full = full && json_writer_to_file(&small, "/dev/full") == -1 && errno == ENOSPC;
+        full = full && json_writer_error(w) == JSON_OK && json_writer_error(&small) == JSON_OK;
+        json_writer_clear(&small);
+    }
+    CHECK(full);
 
     doc = json_parse_file(path, 0, &err);
     root = doc;

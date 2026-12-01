@@ -114,6 +114,29 @@ static const double powers_of_ten[] = {
 #define EXACT_INT_MAX 9007199254740992.0
 
 /*
+ * The short ways to read and to write a real count on arithmetic that is
+ * done in the precision of a double and exactly as it is written. It is
+ * not where intermediate results are wider (x87), nor under -ffast-math.
+ * There every real goes through strtod() and snprintf(), which is slower
+ * and as correct.
+ */
+#ifdef __FAST_MATH__
+#define EXACT_MATH 0
+#else
+#define EXACT_MATH (FLT_EVAL_METHOD == 0)
+#endif
+
+/* isfinite() read from the bits, because -ffast-math lets a compiler take
+ * the answer for granted. */
+static bool is_finite(double d)
+{
+    uint64_t bits;
+
+    memcpy(&bits, &d, sizeof(bits));
+    return (bits >> 52 & 0x7ff) != 0x7ff;
+}
+
+/*
  * Decode the multi-byte UTF-8 sequence at `s`. Returns its length (2 to 4)
  * and stores the code point in `cp` unless it is NULL. Returns 0 if the
  * sequence is truncated, overlong, a surrogate or above U+10FFFF.
@@ -653,8 +676,7 @@ static bool parse_number(parser *ps, json_val *out)
      * double, one multiplication or division gives the correctly rounded
      * result. Everything else goes through strtod().
      */
-    if (FLT_EVAL_METHOD == 0 && exact && mant <= (uint64_t)EXACT_INT_MAX &&
-        scale >= -22 && scale <= 22) {
+    if (EXACT_MATH && exact && mant <= (uint64_t)EXACT_INT_MAX && scale >= -22 && scale <= 22) {
         d = (double)mant;
         d = scale < 0 ? d / powers_of_ten[-scale] : d * powers_of_ten[scale];
         if (neg)
@@ -662,7 +684,7 @@ static bool parse_number(parser *ps, json_val *out)
     } else {
         if (!parse_real_slow(ps, start, (size_t)(p - start), &d))
             return false;
-        if (!isfinite(d))
+        if (!is_finite(d))
             return fail_at(ps, start, JSON_ERR_NUMBER, "number out of range");
     }
     out->tag = JSON_KIND_REAL;
@@ -964,6 +986,10 @@ json_val *json_parse(const char *data, size_t len, uint32_t flags, json_err *err
     json_doc *doc = NULL;
     char *text;
 
+    if (data == NULL && len > 0) {
+        set_err(err, JSON_ERR_USAGE, "the text is NULL", 0, 0, 0);
+        return NULL;
+    }
     if (len < SIZE_MAX - sizeof(*doc))
         doc = JSON_MALLOC(sizeof(*doc) + len + 1);
     if (doc == NULL) {
@@ -1579,11 +1605,11 @@ static void w_real(json_writer *w, double d)
     double a = d < 0 ? -d : d;
     int prec = 15;
 
-    if (!isfinite(d)) {
+    if (!is_finite(d)) {
         w_fail(w, JSON_ERR_NUMBER);
         return;
     }
-    if (FLT_EVAL_METHOD == 0 && (a == 0 || (a >= 1e-5 && a < EXACT_INT_MAX))) {
+    if (EXACT_MATH && (a == 0 || (a >= 1e-5 && a < EXACT_INT_MAX))) {
         if (w_real_plain(w, a, signbit(d) != 0))
             return;
         prec = 16;      /* 15 digits would have been found above */
