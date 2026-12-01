@@ -941,12 +941,14 @@ static void write_by_calls(json_writer *w, const json_val *v)
  * The text must be the same as when the calls are made one by one. */
 static void test_put_val_tree(void)
 {
+    static const char mixed[] =
+        "{\"id\":7,\"s\":\"plain\",\"esc\":\"a\\\"b\\\\c\\n\\u0001\",\"cjk\":\"\xe4\xb8\xad\xe6\x96\x87\","
+        "\"k\\u0000z\":[1,[2,[3,{\"deep\":[null,true,false]}]]],\"\":\"\",\"\xc3\xa9\":{\"x\":{\"y\":{}}}}";
     static const char *const texts[] = {
         "null", "true", "false", "0", "-0.0", "\"\"", "[]", "{}", "[[]]", "[{}]", "{\"a\":{}}",
         "[{},[],{\"k\":[]},[[],[]]]",
         "[1,-1,9223372036854775807,-9223372036854775808,18446744073709551615,1.5,-2.25e-7,1e300]",
-        "{\"id\":7,\"s\":\"plain\",\"esc\":\"a\\\"b\\\\c\\n\\u0001\",\"cjk\":\"\xe4\xb8\xad\xe6\x96\x87\","
-        "\"k\\u0000z\":[1,[2,[3,{\"deep\":[null,true,false]}]]],\"\":\"\",\"\xc3\xa9\":{\"x\":{\"y\":{}}}}",
+        mixed,
     };
     static const uint32_t modes[] = {0, JSON_WRITE_PRETTY, JSON_WRITE_ESCAPE_UNICODE,
                                      JSON_WRITE_PRETTY | JSON_WRITE_ESCAPE_UNICODE};
