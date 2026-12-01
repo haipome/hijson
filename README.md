@@ -228,7 +228,7 @@ For large texts, throughput in MB/s, as parse / write back. Parsing includes fre
 
 Writing back is not the same work as building a text from fields. A parsed value is in order by construction, so it is written without the checks on the order of calls. A string found by `json_parse()` or `json_parse_file()` is also known to need no escaping, and is copied as it is. With `json_parse_inplace()` the text belongs to the caller, so its strings are checked again when they are written.
 
-Looking a key up takes 14 ns in an object of 8 keys, 24 ns with 32 keys and 37 ns with 64. Above that the index takes over: 18 ns with 128 keys, 19 ns with 1,024 and 32 ns with 16,384, where it would be 7,000 ns without.
+Looking a key up takes 12 ns in an object of 8 keys, 18 ns with 32 keys and 25 ns with 64. Above that the index takes over: 12 ns with 128 keys, 13 ns with 1,024 and 26 ns with 16,384, where a search key by key would take thousands. The index costs a fifth more time when such an object is parsed, and earns it back from about ten lookups in the same object: parsing an object of 1,024 keys and looking up 64 of them takes 32 microseconds with the index and 65 without, looking up one takes 30 and 25.
 
 Measured in December 2026 with gcc 13 at `-O2` on one virtual machine (Xeon, 2.3 GHz, shared), taking the best run of each. Results moved by about 15% between runs, so a difference smaller than that means nothing. The programs for the other libraries are not part of this repository.
 
