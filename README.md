@@ -1,6 +1,6 @@
 # hijson
 
-A small JSON library for C: one header and one source file, about 2,200 lines together, with no dependency other than the standard library.
+A small JSON library for C: one header and one source file, about 2,300 lines together, with no dependency other than the standard library.
 
 Reading parses a text into an immutable tree of values and returns its root. Every value and every string belongs to the root and is released by a single `json_free()`. Writing goes through a `json_writer` that emits text directly, without building a tree first.
 
@@ -40,7 +40,8 @@ json_free(root);        /* `name` and `tag` are gone with it */
 - **The root owns everything.** `json_parse()` returns the only pointer that is not `const`, and `json_free()` takes only that one, so the compiler warns when a value from inside the tree is passed to it. There is no reference counting: every value and string lives until `json_free(root)`, and what has to outlive it must be copied.
 - **Arrays are indexed in O(1)** with `json_arr_size()` and `json_arr_get()`.
 - **The loops evaluate the array or object once**, so it can be a lookup, as with `tags` above.
-- **Objects keep the order of their keys** and are searched linearly. When a key appears twice, `json_obj_get()` returns the first one. `json_obj_key()` and `json_obj_val()` reach a pair by position, and `json_obj_foreach` walks all of them.
+- **Objects keep the order of their keys.** When a key appears twice, `json_obj_get()` returns the first one. `json_obj_key()` and `json_obj_val()` reach a pair by position, and `json_obj_foreach` walks all of them.
+- **A lookup compares the keys one by one** in an object of up to 64 keys, which is the fastest way for the objects of ordinary messages. A larger object is given an index when it is parsed, and a lookup in it takes about the same time whatever its size.
 - **Strings are NUL-terminated UTF-8.** `json_get_len()` gives the length in bytes, which is needed for a string that contains `\u0000`.
 - **`json_parse()` copies the text.** `json_parse_inplace()` parses a buffer in place instead and saves the copy. It modifies the buffer, the buffer has to outlive the root, and it has to end with a NUL that `len` does not count: `data[len] == '\0'`.
 
@@ -166,7 +167,9 @@ A failed parse returns NULL and fills in the `json_err` it was given: `code`, th
 
 **Structures in the header.** `struct json_val` and `struct json_writer` are defined in `hijson.h`, and the queries (`json_is_xxx()`, `json_get_xxx()`, `json_arr_xxx()`, `json_obj_xxx()`) are inline functions, so reading a field of a parsed value costs no function call. The fields are for the library: use the functions.
 
-**Build-time options.** `JSON_MAX_DEPTH` changes the nesting limit (512 by default). It sizes `json_writer`, so define it for the whole project. `JSON_MALLOC`, `JSON_REALLOC` and `JSON_FREE` replace the allocator; define them when compiling `hijson.c`.
+**Large objects.** The index of an object with more than 64 keys is a hash table that the parser puts behind its members. It takes 6 to 12 bytes for each key, and about a fifth more time to parse such an object. The hash is no secret: when the keys of an object are chosen to fall on the same slot, the parser leaves the index out and the object is searched key by key, so such a text costs no more than it did without the index.
+
+**Build-time options.** `JSON_MAX_DEPTH` changes the nesting limit (512 by default). It sizes `json_writer`, so define it for the whole project. `JSON_MALLOC`, `JSON_REALLOC` and `JSON_FREE` replace the allocator; define them when compiling `hijson.c`. `JSON_INDEX_MIN` is the number of keys above which an object gets its index (64 by default); it is also defined when compiling `hijson.c`.
 
 **Keys with `\u0000`.** `json_obj_key()` returns a C string, so a key that contains `\u0000` appears cut at that point. Looking such a key up with `json_obj_getn()` and writing it back with `json_put_val()` both work.
 
@@ -218,6 +221,8 @@ For large texts, throughput in MB/s, as parse / write back. Parsing includes fre
 
 Writing back is not the same work as building a text from fields. A parsed value is in order by construction, so it is written without the checks on the order of calls. A string found by `json_parse()` or `json_parse_file()` is also known to need no escaping, and is copied as it is. With `json_parse_inplace()` the text belongs to the caller, so its strings are checked again when they are written.
 
+Looking a key up takes 14 ns in an object of 8 keys, 24 ns with 32 keys and 37 ns with 64. Above that the index takes over: 18 ns with 128 keys, 19 ns with 1,024 and 32 ns with 16,384, where it would be 7,000 ns without.
+
 Measured in December 2026 with gcc 13 at `-O2` on one virtual machine (Xeon, 2.3 GHz, shared), taking the best run of each. Results moved by about 15% between runs, so a difference smaller than that means nothing. The programs for the other libraries are not part of this repository.
 
 The one case where hijson is behind jansson is writing canada.json against jansson master, which has a dedicated algorithm for printing doubles. hijson prints a double that needs 16 or 17 significant digits with `snprintf()`. This is left as it is on purpose: a number that needs that much precision is usually sent as a string.
@@ -240,10 +245,11 @@ make fuzz CORPUS=<dir> ITER=1000000     # mutation fuzzing from the JSON files i
 make bench                              # timings, see Performance
 ```
 
-- The unit tests cover every function, 1404 checks in all.
+- The unit tests cover every function, 1491 checks in all. They run a second time with an index on every object, however small.
+- `tests/test_index.c` reaches inside `hijson.c` for what cannot be seen from outside: which objects have an index, and that keys made to collide lose it and are still found.
 - The out-of-memory tests fail each allocation of the parser and of the writer in turn, and check that the error is reported and nothing leaks.
 - Of [JSONTestSuite](https://github.com/nst/JSONTestSuite), all 95 files that must be accepted are accepted and all 188 that must be rejected are rejected.
-- `tests/fuzz.c` checks that the three ways to parse agree, that whatever was parsed can be written and parses back to the same text, and that writing it in one call gives the same text as writing it one value at a time. It works with libFuzzer, and has a mutator of its own for when libFuzzer is not available.
+- `tests/fuzz.c` checks that the three ways to parse agree, that whatever was parsed can be written and parses back to the same text, that writing it in one call gives the same text as writing it one value at a time, and that looking a key up gives the first member with that key, with an index or without. It works with libFuzzer, and has a mutator of its own for when libFuzzer is not available.
 
 ## License
 
