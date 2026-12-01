@@ -1,6 +1,6 @@
 # hijson
 
-A small JSON library for C: one header and one source file, about 2,000 lines together, with no dependency other than the standard library.
+A small JSON library for C: one header and one source file, about 2,100 lines together, with no dependency other than the standard library.
 
 Reading parses a text into an immutable tree of values and returns its root. Every value and every string belongs to the root and is released by a single `json_free()`. Writing goes through a `json_writer` that emits text directly, without building a tree first.
 
@@ -185,9 +185,9 @@ A server does three different things with JSON: it builds a message from fields,
 
 | | hijson | jansson 2.14 | yyjson |
 |---|--------|--------------|--------|
-| Build a reply of 250 bytes from fields | 230 | 2470 | 195 |
-| Parse a request of 239 bytes and read 6 fields | 305 | 3330 | 140 |
-| Parse 250 bytes, change one field, write them back | 545 | 5260 | 420 |
+| Build a reply of 250 bytes from fields | 210 | 2470 | 195 |
+| Parse a request of 239 bytes and read 6 fields | 290 | 3330 | 140 |
+| Parse 250 bytes, change one field, write them back | 510 | 5260 | 420 |
 
 `make bench` measures the hijson column; the messages are in `bench/bench.c`. For the first row jansson and yyjson build a tree and then write it. For the third, jansson changes the parsed tree, and yyjson copies the parsed document into one that can be changed.
 
@@ -195,14 +195,14 @@ For large texts, throughput in MB/s, as parse / write back. Parsing includes fre
 
 | File | hijson | jansson 2.14 | jansson master | yyjson |
 |------|--------|--------------|----------------|--------|
-| twitter.json (mostly strings) | 1640 / 2260 | 87 / 228 | 89 / 251 | 3250 / 4600 |
-| citm_catalog.json (mostly structure) | 2000 / 1060 | 116 / 119 | 119 / 118 | 3160 / 3000 |
-| a list of 60,000 trades with short decimals | 770 / 480 | 47 / 80 | 36 / 144 | 1120 / 980 |
-| canada.json (coordinates of 15 to 17 digits) | 215 / 105 | 62 / 59 | 48 / 146 | 1105 / 1000 |
+| twitter.json (mostly strings) | 1690 / 2800 | 87 / 228 | 89 / 251 | 3250 / 4600 |
+| citm_catalog.json (mostly structure) | 2050 / 1270 | 116 / 119 | 119 / 118 | 3160 / 3000 |
+| a list of 60,000 trades with short decimals | 780 / 550 | 47 / 80 | 36 / 144 | 1120 / 980 |
+| canada.json (coordinates of 15 to 17 digits) | 215 / 110 | 62 / 59 | 48 / 146 | 1105 / 1000 |
 
 `make bench FILES="a.json b.json"` measures hijson on files of your own.
 
-Writing back is not the same work as building a text from fields. A string that was parsed is known to need no escaping, and is copied as it is; a string that comes from the program has to be checked first. This holds for `json_parse()` and `json_parse_file()`. With `json_parse_inplace()` the text belongs to the caller, so its strings are checked again when they are written.
+Writing back is not the same work as building a text from fields. A parsed value is in order by construction, so it is written without the checks on the order of calls. A string found by `json_parse()` or `json_parse_file()` is also known to need no escaping, and is copied as it is. With `json_parse_inplace()` the text belongs to the caller, so its strings are checked again when they are written.
 
 Measured in December 2026 with gcc 13 at `-O2` on one virtual machine (Xeon, 2.3 GHz, shared), taking the best run of each. Results moved by about 15% between runs, so a difference smaller than that means nothing. The programs for the other libraries are not part of this repository.
 
@@ -226,10 +226,10 @@ make fuzz CORPUS=<dir> ITER=1000000     # mutation fuzzing from the JSON files i
 make bench                              # timings, see Performance
 ```
 
-- The unit tests cover every function, 1023 checks in all.
+- The unit tests cover every function, 1364 checks in all.
 - The out-of-memory tests fail each allocation of the parser and of the writer in turn, and check that the error is reported and nothing leaks.
 - Of [JSONTestSuite](https://github.com/nst/JSONTestSuite), all 95 files that must be accepted are accepted and all 188 that must be rejected are rejected.
-- `tests/fuzz.c` checks that the three ways to parse agree, and that whatever was parsed can be written and parses back to the same text. It works with libFuzzer, and has a mutator of its own for when libFuzzer is not available.
+- `tests/fuzz.c` checks that the three ways to parse agree, that whatever was parsed can be written and parses back to the same text, and that writing it in one call gives the same text as writing it one value at a time. It works with libFuzzer, and has a mutator of its own for when libFuzzer is not available.
 
 ## License
 
