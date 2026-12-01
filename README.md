@@ -4,7 +4,7 @@ A small JSON library for C: one header and one source file, about 2,500 lines to
 
 Reading parses a text into an immutable tree of values and returns its root. Every value and every string belongs to the root and is released by a single `json_free()`. Writing goes through a `json_writer` that emits text directly, without building a tree first.
 
-The API is in the style of jansson, with every name starting with `json_`. It is about ten times faster than jansson on the messages a server exchanges, mostly because a whole tree costs a few allocations instead of one per value, and a message is written without building a tree at all. hijson does not try to be the fastest library: yyjson parses 1.5 to 5 times faster still, and is ten times the size.
+The API is in the style of jansson, with every name starting with `json_`. It is about ten times faster than jansson on the messages a server exchanges, mostly because a whole tree costs a few allocations instead of one per value, and a message is written without building a tree at all. hijson does not try to be the fastest library: yyjson parses 1.5 to 6 times faster still, and is ten times the size.
 
 The parser is strict. It accepts RFC 8259 JSON in UTF-8 and nothing else.
 
@@ -212,9 +212,9 @@ A server does three different things with JSON: it builds a message from fields,
 
 | | hijson | jansson 2.14 | yyjson |
 |---|--------|--------------|--------|
-| Build a reply of 250 bytes from fields | 210 | 2470 | 195 |
-| Parse a request of 239 bytes and read 6 fields | 290 | 3330 | 140 |
-| Parse 250 bytes, change one field, write them back | 510 | 5260 | 420 |
+| Build a reply of 250 bytes from fields | 305 | 3680 | 260 |
+| Parse a request of 239 bytes and read 6 fields | 395 | 5010 | 190 |
+| Parse 250 bytes, change one field, write them back | 705 | 8170 | 585 |
 
 `make bench` measures the hijson column; the messages are in `bench/bench.c`. For the first row jansson and yyjson build a tree and then write it. For the third, jansson changes the parsed tree, and yyjson copies the parsed document into one that can be changed.
 
@@ -222,18 +222,18 @@ For large texts, throughput in MB/s, as parse / write back. Parsing includes fre
 
 | File | hijson | jansson 2.14 | jansson master | yyjson |
 |------|--------|--------------|----------------|--------|
-| twitter.json (mostly strings) | 1690 / 2800 | 87 / 228 | 89 / 251 | 3250 / 4600 |
-| citm_catalog.json (mostly structure) | 2050 / 1270 | 116 / 119 | 119 / 118 | 3160 / 3000 |
-| a list of 60,000 trades with short decimals | 780 / 550 | 47 / 80 | 36 / 144 | 1120 / 980 |
-| canada.json (coordinates of 15 to 17 digits) | 215 / 110 | 62 / 59 | 48 / 146 | 1105 / 1000 |
+| twitter.json (mostly strings) | 1160 / 1770 | 62 / 140 | 62 / 147 | 2300 / 2870 |
+| citm_catalog.json (mostly structure) | 1480 / 880 | 93 / 81 | 85 / 83 | 2210 / 1880 |
+| a list of 60,000 trades with short decimals | 535 / 390 | 31 / 57 | 28 / 108 | 790 / 660 |
+| canada.json (coordinates of 15 to 17 digits) | 125 / 76 | 37 / 43 | 31 / 104 | 795 / 740 |
 
 `make bench FILES="a.json b.json"` measures hijson on files of your own.
 
 Writing back is not the same work as building a text from fields. A parsed value is in order by construction, so it is written without the checks on the order of calls. A string that had nothing to unescape is also known to need no escaping, and is copied as it is. This is one reason why a buffer parsed in place must not be changed before `json_free()`.
 
-Looking a key up takes 12 ns in an object of 8 keys, 18 ns with 32 keys and 25 ns with 64. Above that the index takes over: 12 ns with 128 keys, 12 ns with 1,024 and 21 ns with 16,384, where a search key by key would take thousands. The index costs a fifth more time when such an object is parsed, and earns it back from about ten lookups in the same object: parsing an object of 1,024 keys and looking up 64 of them takes 32 microseconds with the index and 65 without, looking up one takes 30 and 25.
+Looking a key up takes 12 ns in an object of 8 keys, 20 ns with 32 keys and 28 ns with 64. Above that the index takes over: 11 ns with 128 keys, 12 ns with 1,024 and 21 ns with 16,384, where a search key by key would take thousands. The index costs a fifth more time when such an object is parsed, and earns it back from about ten lookups in the same object: parsing an object of 1,024 keys and looking up 64 of them takes 31 microseconds with the index and 64 without, looking up one takes 29 and 25.
 
-Measured in December 2026 with gcc 13 at `-O2` on one virtual machine (Xeon, 2.3 GHz, shared), taking the best run of each. Results moved by about 15% between runs, so a difference smaller than that means nothing. `make compare` runs the three libraries side by side on your own machine.
+Measured in December 2026 with gcc 13 at `-O2` on one virtual machine (Xeon, 2.1 GHz, shared), taking the best run of each. Results moved by about 15% between runs, so a difference smaller than that means nothing. `make compare` runs the three libraries side by side on your own machine.
 
 The one case where hijson is behind jansson is writing canada.json against jansson master, which has a dedicated algorithm for printing doubles. hijson prints a double that needs 16 or 17 significant digits with `snprintf()`. This is left as it is on purpose: a number that needs that much precision is usually sent as a string.
 
