@@ -99,6 +99,22 @@ static const unsigned char special[256] = {
     1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1
 };
 
+/*
+ * Whether one of the eight bytes of `w` is special, found without looking
+ * at them one by one. Each term sets the high bit of a byte that is outside
+ * ASCII, below 0x20, a '"' or a '\\'. A borrow may also set it in the byte
+ * above such a one, which does not change the answer.
+ */
+static inline bool word_has_special(uint64_t w)
+{
+    const uint64_t ones = 0x0101010101010101ull, high = 0x8080808080808080ull;
+    uint64_t quote = w ^ 0x2222222222222222ull;     /* a zero byte where a '"' was */
+    uint64_t slash = w ^ 0x5c5c5c5c5c5c5c5cull;
+
+    return ((w | ((w & ~high) - 0x2020202020202020ull) |
+             ((quote - ones) & ~quote) | ((slash - ones) & ~slash)) & high) != 0;
+}
+
 static bool is_digit(char c)
 {
     return c >= '0' && c <= '9';
@@ -291,9 +307,12 @@ static void skip_ws_slow(parser *ps)
     ps->cur = p;
 }
 
-/* Skip whitespace. Most calls find none, and those are kept short. */
+/* Skip whitespace. Most calls find none, or the one space that many texts
+ * have after a ':' and a ',', and those are kept short. */
 static inline void skip_ws(parser *ps)
 {
+    if (*ps->cur == ' ')
+        ps->cur++;
     if ((unsigned char)*ps->cur <= ' ')
         skip_ws_slow(ps);
 }
@@ -701,7 +720,10 @@ static bool parse_number(parser *ps, json_val *out)
  * table when it is closed, so that a lookup takes the same time whatever
  * the size. The table follows the children in their block: the number of
  * slots less one, to mask a hash with, and then the slots, all of 32 bits.
- * A slot holds the number of a pair plus one, or 0 while it is free.
+ * A slot holds the number of a pair plus one, or 0 while it is free. The
+ * number never needs the bits above the mask, so those keep what the hash
+ * of the key has there: a lookup passes over nearly every key that is not
+ * its own without looking at the key.
  * A key takes the first free slot from the one its hash names. A key that
  * comes a second time ends up behind the first, which is therefore the one
  * a lookup meets, as in a small object.
@@ -770,12 +792,13 @@ static bool index_build(json_val *kids, size_t pairs)
     memset(slots, 0, (mask + 1) * sizeof(*slots));
     for (i = 0; i < pairs; i++) {
         const json_val *key = &kids[i * 2];
+        uint32_t hash = hash_key(key->u.str, len_of(key));
 
-        for (at = hash_key(key->u.str, len_of(key)) & mask; slots[at] != 0; at = (at + 1) & mask) {
+        for (at = hash & mask; slots[at] != 0; at = (at + 1) & mask) {
             if (steps-- == 0)
                 return false;
         }
-        slots[at] = (uint32_t)(i + 1);
+        slots[at] = (hash & ~(uint32_t)mask) | (uint32_t)(i + 1);
     }
     return true;
 }
@@ -786,12 +809,16 @@ static const json_val *index_find(const json_val *kids, size_t pairs, const char
 {
     const uint32_t *table = (const uint32_t *)(const void *)(kids + pairs * 2);
     const uint32_t *slots = table + 1;
-    size_t mask = table[0];
+    uint32_t mask = table[0];
+    uint32_t hash = hash_key(key, len);
     size_t at;
 
-    for (at = hash_key(key, len) & mask; slots[at] != 0; at = (at + 1) & mask) {
-        const json_val *kv = &kids[(size_t)(slots[at] - 1) * 2];
+    for (at = hash & mask; slots[at] != 0; at = (at + 1) & mask) {
+        const json_val *kv;
 
+        if (((slots[at] ^ hash) & ~mask) != 0)
+            continue;       /* another key, told by its hash alone */
+        kv = &kids[(size_t)((slots[at] & mask) - 1) * 2];
         if (len_of(kv) == len && memcmp(kv->u.str, key, len) == 0)
             return kv + 1;
     }
@@ -1138,7 +1165,7 @@ static bool w_fail(json_writer *w, int code)
  */
 static bool w_grow(json_writer *w, size_t n)
 {
-    size_t cap = w->cap ? w->cap : 256;
+    size_t cap = w->cap ? w->cap : 1024;    /* the first buffer holds most messages */
     size_t need;
     char *p;
 
@@ -1343,6 +1370,14 @@ static void w_string(json_writer *w, const char *s, size_t n)
         for (; i < n && !special[(unsigned char)s[i]]; i++)
             d[i] = s[i];
     } else {
+        /* long: checked eight bytes at a time, then copied at once */
+        uint64_t word;
+
+        for (; n - i >= 8; i += 8) {
+            memcpy(&word, s + i, 8);
+            if (word_has_special(word))
+                break;
+        }
         while (i < n && !special[(unsigned char)s[i]])
             i++;
         if (i == n)
@@ -1406,14 +1441,23 @@ static void w_parsed_string(json_writer *w, const json_val *v)
 
 static void w_integer(json_writer *w, uint64_t n, bool neg)
 {
+    static const char pairs[] =     /* "00" to "99": two digits for one division */
+        "0001020304050607080910111213141516171819"
+        "2021222324252627282930313233343536373839"
+        "4041424344454647484950515253545556575859"
+        "6061626364656667686970717273747576777879"
+        "8081828384858687888990919293949596979899";
     char tmp[24];
     char *end = tmp + sizeof(tmp);
     char *p = end;
 
-    do {
-        *--p = (char)('0' + n % 10);
-        n /= 10;
-    } while (n > 0);
+    for (; n >= 100; n /= 100) {
+        *--p = pairs[n % 100 * 2 + 1];
+        *--p = pairs[n % 100 * 2];
+    }
+    if (n >= 10)
+        *--p = pairs[n * 2 + 1];
+    *--p = n >= 10 ? pairs[n * 2] : (char)('0' + n);
     if (neg)
         *--p = '-';
     w_append(w, p, (size_t)(end - p));

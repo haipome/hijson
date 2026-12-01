@@ -731,6 +731,18 @@ static void test_whitespace(void)
     root = json_parse(buf, strlen(buf), 0, &err);
     CHECK(root == NULL && err.line == 3 && err.col == 26 && buf[err.pos] == '?');
 
+    /* a single space is taken on the way, and what follows it is looked at
+     * like anything else */
+    root = parse("{ \"a\" : [ 1 , 2 ] , \"b\" : { } }");
+    CHECK(json_obj_size(root) == 2 && json_arr_size(json_obj_get(root, "a")) == 2);
+    json_free(root);
+    strcpy(buf, "[1, \n 2, \t\n  x]");
+    root = json_parse(buf, strlen(buf), 0, &err);
+    CHECK(root == NULL && err.line == 3 && err.col == 3 && buf[err.pos] == 'x');
+    strcpy(buf, "[1, x]");
+    root = json_parse(buf, strlen(buf), 0, &err);
+    CHECK(root == NULL && err.line == 1 && err.col == 5 && err.pos == 4);
+
     EXPECT_FAIL("[1,\x0b" "2]", JSON_ERR_SYNTAX);      /* vertical tab is not whitespace */
     EXPECT_FAIL("[1,\x0c" "2]", JSON_ERR_SYNTAX);      /* nor is form feed */
     EXPECT_FAIL("[1,\xc2\xa0" "2]", JSON_ERR_SYNTAX);  /* nor a no-break space */
@@ -1739,6 +1751,107 @@ static void check_put_real(double d, const char *want, int line)
 
 #define CHECK_PUT_REAL(d, want) check_put_real((d), (want), __LINE__)
 
+/* The text json_put_strn() must give for `n` bytes at `s`, one byte at a
+ * time. Only for what the test below puts in a string. */
+static size_t escaped_by_hand(char *out, const char *s, size_t n)
+{
+    char *o = out;
+    size_t i;
+
+    *o++ = '"';
+    for (i = 0; i < n; i++) {
+        if (s[i] == '"' || s[i] == '\\') {
+            *o++ = '\\';
+            *o++ = s[i];
+        } else if (s[i] == '\n') {
+            *o++ = '\\';
+            *o++ = 'n';
+        } else if ((unsigned char)s[i] < 0x20) {
+            o += sprintf(o, "\\u%04x", (unsigned)s[i]);
+        } else {
+            *o++ = s[i];
+        }
+    }
+    *o++ = '"';
+    return (size_t)(o - out);
+}
+
+/* Strings of every length up to a few words of eight bytes, with one thing
+ * to escape at every place in turn, and with none. */
+static void test_writer_string_places(void)
+{
+    static const char *const things[] = {"", "\"", "\\", "\n", "\x01", "\x1f", "\xc3\xa9", "\xe4\xb8\xad"};
+    char s[96], want[600], buf[600];
+    json_writer w;
+    size_t n, at, t, len, want_len;
+    int bad = 0;
+
+    for (n = 0; n <= 80; n++) {
+        for (at = 0; at <= n; at++) {
+            for (t = 0; t < sizeof(things) / sizeof(things[0]); t++) {
+                size_t tl = strlen(things[t]);
+                size_t i;
+
+                if (at + tl > n)
+                    continue;
+                for (i = 0; i < n; i++)
+                    s[i] = (char)(' ' + (i * 7 + n) % 95);
+                for (i = 0; i < n; i++)     /* nothing to escape but what is put there */
+                    s[i] = s[i] == '"' || s[i] == '\\' ? '~' : s[i];
+                memcpy(s + at, things[t], tl);
+                want_len = escaped_by_hand(want, s, n);
+                json_writer_init_buf(&w, buf, sizeof(buf), 0);
+                json_put_strn(&w, s, n);
+                bad += json_writer_data(&w, &len) == NULL || len != want_len || memcmp(buf, want, len) != 0;
+                /* and a byte that is no UTF-8 at that place is refused */
+                if (n > 0 && at < n) {
+                    s[at] = (char)0xff;
+                    json_writer_reset(&w);
+                    json_put_strn(&w, s, n);
+                    bad += json_writer_error(&w) != JSON_ERR_UTF8;
+                }
+            }
+        }
+    }
+    CHECK(bad == 0);
+}
+
+/* Integers at every number of digits, against printf(). */
+static void test_writer_integer_digits(void)
+{
+    char want[32], buf[64];
+    json_writer w;
+    uint64_t power = 1, state = 88172645463325252u, u;
+    int bad = 0;
+    int i, k;
+
+    for (i = 0; i < 20000; i++) {
+        if (i < 1200) {
+            u = (uint64_t)i;                    /* one to four digits, all of them */
+        } else if (i < 1260) {
+            k = (i - 1200) / 3;                 /* around each power of ten */
+            if ((i - 1200) % 3 == 0)
+                power = k == 0 ? 1 : power * 10;
+            u = power - 1 + (uint64_t)((i - 1200) % 3);
+        } else {
+            state ^= state << 13, state ^= state >> 7, state ^= state << 17;
+            u = state >> (state % 64);          /* any number of digits */
+        }
+        json_writer_init_buf(&w, buf, sizeof(buf), 0);
+        json_put_uint(&w, u);
+        sprintf(want, "%llu", (unsigned long long)u);
+        bad += strcmp(text_of(&w), want) != 0;
+        json_writer_reset(&w);
+        json_put_int(&w, (int64_t)u);
+        sprintf(want, "%lld", (long long)(int64_t)u);
+        bad += strcmp(text_of(&w), want) != 0;
+    }
+    json_writer_init_buf(&w, buf, sizeof(buf), 0);
+    json_put_uint(&w, UINT64_MAX);
+    bad += strcmp(text_of(&w), "18446744073709551615") != 0;
+    CHECK(bad == 0);
+}
+
 static void test_writer_numbers(void)
 {
     json_writer *w = new_writer(0);
@@ -2516,7 +2629,9 @@ int main(void)
     test_writer_own();
     test_writer_pretty();
     test_writer_strings();
+    test_writer_string_places();
     test_writer_numbers();
+    test_writer_integer_digits();
     test_writer_usage();
     test_put_val();
     test_files();

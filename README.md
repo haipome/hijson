@@ -1,6 +1,6 @@
 # hijson
 
-A small JSON library for C: one header and one source file, about 2,400 lines together, with no dependency other than the standard library.
+A small JSON library for C: one header and one source file, about 2,500 lines together, with no dependency other than the standard library.
 
 Reading parses a text into an immutable tree of values and returns its root. Every value and every string belongs to the root and is released by a single `json_free()`. Writing goes through a `json_writer` that emits text directly, without building a tree first.
 
@@ -231,7 +231,7 @@ For large texts, throughput in MB/s, as parse / write back. Parsing includes fre
 
 Writing back is not the same work as building a text from fields. A parsed value is in order by construction, so it is written without the checks on the order of calls. A string that had nothing to unescape is also known to need no escaping, and is copied as it is. This is one reason why a buffer parsed in place must not be changed before `json_free()`.
 
-Looking a key up takes 12 ns in an object of 8 keys, 18 ns with 32 keys and 25 ns with 64. Above that the index takes over: 12 ns with 128 keys, 13 ns with 1,024 and 26 ns with 16,384, where a search key by key would take thousands. The index costs a fifth more time when such an object is parsed, and earns it back from about ten lookups in the same object: parsing an object of 1,024 keys and looking up 64 of them takes 32 microseconds with the index and 65 without, looking up one takes 30 and 25.
+Looking a key up takes 12 ns in an object of 8 keys, 18 ns with 32 keys and 25 ns with 64. Above that the index takes over: 12 ns with 128 keys, 12 ns with 1,024 and 21 ns with 16,384, where a search key by key would take thousands. The index costs a fifth more time when such an object is parsed, and earns it back from about ten lookups in the same object: parsing an object of 1,024 keys and looking up 64 of them takes 32 microseconds with the index and 65 without, looking up one takes 30 and 25.
 
 Measured in December 2026 with gcc 13 at `-O2` on one virtual machine (Xeon, 2.3 GHz, shared), taking the best run of each. Results moved by about 15% between runs, so a difference smaller than that means nothing. `make compare` runs the three libraries side by side on your own machine.
 
@@ -256,8 +256,8 @@ make bench                              # timings, see Performance
 make compare YYJSON=<dir>               # the same next to jansson and yyjson
 ```
 
-- The unit tests cover every function, 1608 checks in all. They run a second time with an index on every object, however small. Reals are also read and written under two locales that `make test` builds for the purpose: one with a decimal comma, one whose decimal point is two bytes long.
-- `tests/test_index.c` reaches inside `hijson.c` for what cannot be seen from outside: which objects have an index, and that keys made to collide lose it and are still found.
+- The unit tests cover every function, 1613 checks in all. They run a second time with an index on every object, however small. Reals are also read and written under two locales that `make test` builds for the purpose: one with a decimal comma, one whose decimal point is two bytes long.
+- `tests/test_index.c` reaches inside `hijson.c` for what cannot be seen from outside: which objects have an index, that keys made to collide lose it and are still found, and that the test the writer makes on eight bytes of a string at a time agrees with the one made byte by byte.
 - The out-of-memory tests fail each allocation of the parser and of the writer in turn, and check that the error is reported and nothing leaks.
 - Of [JSONTestSuite](https://github.com/nst/JSONTestSuite), all 95 files that must be accepted are accepted and all 188 that must be rejected are rejected.
 - `tests/fuzz.c` checks that the three ways to parse agree, that whatever was parsed can be written and parses back to the same text, that writing it in one call gives the same text as writing it one value at a time, and that looking a key up gives the first member with that key, with an index or without. It works with libFuzzer, and has a mutator of its own for when libFuzzer is not available.

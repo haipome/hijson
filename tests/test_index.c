@@ -5,6 +5,9 @@
  * What cannot be seen from outside is whether an object has an index, and
  * what happens with keys chosen to share one slot of the table. The parser
  * must then leave the index out, and every lookup must still be right.
+ *
+ * Also from the inside: the test on eight bytes of a string at a time must
+ * say what the table says of each byte.
  */
 
 #include <stdio.h>
@@ -69,6 +72,85 @@ static void keys_for_one_slot(char (*keys)[KEY_SIZE], size_t n, const char *pref
         if ((hash_key(keys[found], strlen(keys[found])) & 255) == 0)
             found++;
     }
+}
+
+static int by_hash(const void *a, const void *b)
+{
+    uint32_t x = hash_key(a, strlen(a)), y = hash_key(b, strlen(b));
+
+    return x < y ? -1 : x > y;
+}
+
+/* Two keys with the same hash share the slot they start from and the bits a
+ * slot keeps of a hash. Only the keys themselves tell them apart. */
+static void test_same_hash(void)
+{
+    enum { N = 300000 };
+    static char keys[MANY][KEY_SIZE];
+    char (*many)[KEY_SIZE] = malloc(N * sizeof(*many));
+    json_val *root;
+    size_t i, pairs = 0;
+
+    for (i = 0; i < N; i++)
+        sprintf(many[i], "h%zu", i);
+    qsort(many, N, sizeof(*many), by_hash);
+    for (i = 0; i + 1 < N && pairs < MANY / 4; i++) {
+        if (hash_key(many[i], strlen(many[i])) == hash_key(many[i + 1], strlen(many[i + 1]))) {
+            strcpy(keys[pairs * 2], many[i]);
+            strcpy(keys[pairs * 2 + 1], many[i + 1]);
+            pairs++;
+            i++;
+        }
+    }
+    CHECK(pairs >= 2);      /* or this test tests nothing */
+    for (i = pairs * 2; i < MANY; i++)
+        sprintf(keys[i], "key%zu", i);
+    root = object_of(keys, MANY);
+    CHECK((root->tag & JSON_TAG_INDEX) && lookups_right(root, keys, MANY));
+    json_free(root);
+    free(many);
+}
+
+/* word_has_special() against the table: every byte value at every place
+ * among plain bytes, two of them together, and words of any bytes. */
+static void test_words(void)
+{
+    uint64_t state = 88172645463325252u, w;
+    unsigned char b[8];
+    unsigned c, c2;
+    size_t at, at2, i, wrong = 0;
+
+    for (c = 0; c < 256; c++) {
+        for (at = 0; at < 8; at++) {
+            memset(b, 'a' + (int)at, 8);
+            b[at] = (unsigned char)c;
+            memcpy(&w, b, 8);
+            wrong += word_has_special(w) != (special[c] != 0);
+            for (c2 = 0; c2 < 256; c2 += 3) {
+                at2 = (at + 1 + c2 % 7) % 8;
+                b[at2] = (unsigned char)c2;
+                memcpy(&w, b, 8);
+                wrong += word_has_special(w) != (special[c] || special[c2]);
+                b[at2] = 'z';
+            }
+        }
+    }
+    for (i = 0; i < 2000000; i++) {
+        bool any = false;
+
+        state ^= state << 13, state ^= state >> 7, state ^= state << 17;
+        w = i % 3 ? state & 0x7f7f7f7f7f7f7f7fu : state;    /* mostly ASCII, to meet plain words */
+        w = i % 5 ? w | 0x2020202020202020u : w;
+        memcpy(b, &w, 8);
+        for (at = 0; at < 8; at++)
+            any = any || special[b[at]];
+        wrong += word_has_special(w) != any;
+    }
+    CHECK(wrong == 0);
+    memcpy(&w, "plain 78", 8);
+    CHECK(!word_has_special(w));
+    memcpy(&w, "\x7f~ !#[]{", 8);
+    CHECK(!word_has_special(w));    /* the neighbours of what is special */
 }
 
 int main(void)
@@ -150,6 +232,9 @@ int main(void)
         }
         free(bytes);
     }
+
+    test_same_hash();
+    test_words();
 
     printf("%s\n", failures ? "FAILED" : "index of large objects ok");
     return failures != 0;
