@@ -61,11 +61,11 @@ static uint64_t read_request(const json_val *root)
 {
     const json_val *params = json_obj_get(root, "params");
 
-    return json_obj_get_uint(root, "id") +
+    return json_get_uint(json_obj_get(root, "id")) +
            json_get_len(json_obj_get(root, "method")) +
            json_get_len(json_obj_get(params, "market")) +
            json_get_len(json_obj_get(params, "price")) +
-           json_obj_get_bool(json_obj_get(params, "options"), "post_only") +
+           json_get_bool(json_obj_get(json_obj_get(params, "options"), "post_only")) +
            json_arr_size(json_obj_get(params, "tags"));
 }
 

@@ -75,7 +75,7 @@ typedef struct json_err {
  * All query functions accept NULL and return false / 0 / NULL on NULL or
  * on a type mismatch, so lookups can be chained without checks:
  *
- *     json_obj_get_int(json_obj_get(root, "a"), "b")
+ *     json_get_int(json_obj_get(json_obj_get(root, "a"), "b"))
  *
  * The queries are inline functions, which is why the layout of a value is
  * in this header. Read a value through them, not through its fields.
@@ -289,34 +289,68 @@ static inline const json_val *json_obj_val(const json_val *obj, size_t idx)
 }
 
 /*
- * A member read in one call: json_obj_get_int(obj, "id") is short for
- * json_get_int(json_obj_get(obj, "id")), and returns 0 in the same cases:
- * there is no such key, its value has another type, or `obj` is not an
- * object. Use json_obj_get() and json_is_xxx() to tell these from a zero.
+ * A member read and checked in one call. Each of these returns true and
+ * stores the value in `*out` when `obj` has the key and its value has the
+ * type asked for, as json_get_xxx() understands it: json_obj_get_real()
+ * takes any number, json_obj_get_str() also the text of a raw number.
+ * Otherwise it returns false and leaves `*out` as it was, so that a
+ * default can be put there first:
+ *
+ *     if (!json_obj_get_str(params, "market", &market))   // required
+ *         return bad_request();
+ *     limit = 100;
+ *     json_obj_get_int(params, "limit", &limit);          // optional
+ *
+ * `out` can be NULL to only check.
  */
-static inline bool json_obj_get_bool(const json_val *obj, const char *key)
+static inline bool json_obj_get_bool(const json_val *obj, const char *key, bool *out)
 {
-    return json_get_bool(json_obj_get(obj, key));
+    const json_val *v = json_obj_get(obj, key);
+    bool ok = json_is_bool(v);
+
+    if (ok && out != NULL)
+        *out = json_get_bool(v);
+    return ok;
 }
 
-static inline int64_t json_obj_get_int(const json_val *obj, const char *key)
+static inline bool json_obj_get_int(const json_val *obj, const char *key, int64_t *out)
 {
-    return json_get_int(json_obj_get(obj, key));
+    const json_val *v = json_obj_get(obj, key);
+    bool ok = json_is_int(v);
+
+    if (ok && out != NULL)
+        *out = json_get_int(v);
+    return ok;
 }
 
-static inline uint64_t json_obj_get_uint(const json_val *obj, const char *key)
+static inline bool json_obj_get_uint(const json_val *obj, const char *key, uint64_t *out)
 {
-    return json_get_uint(json_obj_get(obj, key));
+    const json_val *v = json_obj_get(obj, key);
+    bool ok = json_is_uint(v);
+
+    if (ok && out != NULL)
+        *out = json_get_uint(v);
+    return ok;
 }
 
-static inline double json_obj_get_real(const json_val *obj, const char *key)
+static inline bool json_obj_get_real(const json_val *obj, const char *key, double *out)
 {
-    return json_get_real(json_obj_get(obj, key));
+    const json_val *v = json_obj_get(obj, key);
+    bool ok = json_is_real(v) || json_is_int(v) || json_is_uint(v);
+
+    if (ok && out != NULL)
+        *out = json_get_real(v);
+    return ok;
 }
 
-static inline const char *json_obj_get_str(const json_val *obj, const char *key)
+static inline bool json_obj_get_str(const json_val *obj, const char *key, const char **out)
 {
-    return json_get_str(json_obj_get(obj, key));
+    const json_val *v = json_obj_get(obj, key);
+    bool ok = json_get_str(v) != NULL;
+
+    if (ok && out != NULL)
+        *out = json_get_str(v);
+    return ok;
 }
 
 /*

@@ -30,7 +30,7 @@ static void handle_request(json_writer *w, const char *text)
     json_err err;
     json_val *root = json_parse(text, strlen(text), 0, &err);
     const json_val *params = json_obj_get(root, "params");
-    const char *method = json_obj_get_str(root, "method");
+    const char *method = json_get_str(json_obj_get(root, "method"));
     const char *problem = NULL;
     const json_val *v;
     double sum = 0;
@@ -83,7 +83,7 @@ static void raw_numbers(json_writer *w)
     const char *text = "{\"price\": 1.10, \"volume\": 123456789012345678901234567890}";
     json_val *root = json_parse(text, strlen(text), JSON_PARSE_NUM_RAW, NULL);
 
-    printf("price as text: %s\n", json_obj_get_str(root, "price"));
+    printf("price as text: %s\n", json_get_str(json_obj_get(root, "price")));
 
     json_writer_reset(w);
     json_put_val(w, root);
@@ -139,6 +139,9 @@ static void config_file(const char *path)
     json_val *root;
     const json_val *v;
     const char *key;
+    const char *listen = NULL;
+    int64_t workers = 1;        /* what is used when the file does not say */
+    int64_t backlog = 128;
     size_t i;
 
     json_begin_obj(w);
@@ -166,8 +169,15 @@ static void config_file(const char *path)
         printf("%s:%zu:%zu: %s\n", path, err.line, err.col, err.msg);
         return;
     }
-    printf("workers = %lld, second peer = %s\n",
-           (long long)json_obj_get_int(root, "workers"),
+
+    /* A member is read and checked in one call. One that is missing, or of
+     * another type, leaves the variable as it was. */
+    if (!json_obj_get_str(root, "listen", &listen))
+        printf("%s: \"listen\" is required\n", path);
+    json_obj_get_int(root, "workers", &workers);
+    json_obj_get_int(root, "backlog", &backlog);    /* not in the file: stays 128 */
+    printf("listen = %s, workers = %lld, backlog = %lld, second peer = %s\n",
+           listen != NULL ? listen : "?", (long long)workers, (long long)backlog,
            json_get_str(json_arr_get(json_obj_get(root, "peers"), 1)));
     json_obj_foreach(root, i, key, v)
         printf("  %-8s %s\n", key, type_name(v));

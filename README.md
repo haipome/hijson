@@ -1,6 +1,6 @@
 # hijson
 
-A small JSON library for C: one header and one source file, about 2,100 lines together, with no dependency other than the standard library.
+A small JSON library for C: one header and one source file, about 2,200 lines together, with no dependency other than the standard library.
 
 Reading parses a text into an immutable tree of values and returns its root. Every value and every string belongs to the root and is released by a single `json_free()`. Writing goes through a `json_writer` that emits text directly, without building a tree first.
 
@@ -25,8 +25,8 @@ if (root == NULL) {
     return;
 }
 
-int64_t id = json_obj_get_int(root, "id");
-const char *name = json_obj_get_str(json_obj_get(root, "user"), "name");
+int64_t id = json_get_int(json_obj_get(root, "id"));
+const char *name = json_get_str(json_obj_get(json_obj_get(root, "user"), "name"));
 
 size_t i;
 const json_val *tag;
@@ -37,13 +37,25 @@ json_free(root);        /* `name` and `tag` are gone with it */
 ```
 
 - **Queries never fail.** Each one accepts NULL and returns NULL, 0 or false when the value is missing or has another type. This is why the lookups above are chained without a check in between. Use the `json_is_xxx()` functions when the difference between a missing value and a zero matters.
-- **A member is read in one call.** `json_obj_get_int(obj, key)` is short for `json_get_int(json_obj_get(obj, key))`, and there is one for each scalar: `json_obj_get_bool()`, `json_obj_get_int()`, `json_obj_get_uint()`, `json_obj_get_real()` and `json_obj_get_str()`.
 - **The root owns everything.** `json_parse()` returns the only pointer that is not `const`, and `json_free()` takes only that one, so the compiler warns when a value from inside the tree is passed to it. There is no reference counting: every value and string lives until `json_free(root)`, and what has to outlive it must be copied.
 - **Arrays are indexed in O(1)** with `json_arr_size()` and `json_arr_get()`.
 - **The loops evaluate the array or object once**, so it can be a lookup, as with `tags` above.
 - **Objects keep the order of their keys** and are searched linearly. When a key appears twice, `json_obj_get()` returns the first one. `json_obj_key()` and `json_obj_val()` reach a pair by position, and `json_obj_foreach` walks all of them.
 - **Strings are NUL-terminated UTF-8.** `json_get_len()` gives the length in bytes, which is needed for a string that contains `\u0000`.
 - **`json_parse()` copies the text.** `json_parse_inplace()` parses a buffer in place instead and saves the copy. It modifies the buffer, the buffer has to outlive the root, and it has to end with a NUL that `len` does not count: `data[len] == '\0'`.
+
+To read a member of an object and check it in the same call:
+
+```c
+int64_t id;
+int64_t limit = 100;
+
+if (!json_obj_get_int(request, "id", &id))      /* required */
+    return bad_request("id must be an integer");
+json_obj_get_int(request, "limit", &limit);     /* optional, 100 if there is none */
+```
+
+`json_obj_get_bool()`, `json_obj_get_int()`, `json_obj_get_uint()`, `json_obj_get_real()` and `json_obj_get_str()` return true and store the value when the object has the key and its value has that type. Otherwise they return false and leave the variable as it was.
 
 ## Writing
 
@@ -169,7 +181,7 @@ A failed parse returns NULL and fills in the `json_err` it was given: `code`, th
 | `json_decref()` on the root | `json_free()` |
 | `json_object_get()`, `json_array_get()` | `json_obj_get()`, `json_arr_get()` |
 | `json_string_value()`, `json_integer_value()`, `json_real_value()` | `json_get_str()`, `json_get_int()`, `json_get_real()` |
-| `json_integer_value(json_object_get(obj, key))` | `json_obj_get_int(obj, key)` |
+| `json_object_get()`, `json_is_integer()` and `json_integer_value()` together | `json_obj_get_int()` |
 | `json_object_foreach`, `json_array_foreach` | `json_obj_foreach`, `json_arr_foreach` |
 | `json_object()` ... `json_object_set_new()` | `json_begin_obj()`, `json_add_xxx()`, `json_end_obj()` |
 | `json_array()` ... `json_array_append_new()` | `json_begin_arr()`, `json_put_xxx()`, `json_end_arr()` |
@@ -228,7 +240,7 @@ make fuzz CORPUS=<dir> ITER=1000000     # mutation fuzzing from the JSON files i
 make bench                              # timings, see Performance
 ```
 
-- The unit tests cover every function, 1386 checks in all.
+- The unit tests cover every function, 1404 checks in all.
 - The out-of-memory tests fail each allocation of the parser and of the writer in turn, and check that the error is reported and nothing leaks.
 - Of [JSONTestSuite](https://github.com/nst/JSONTestSuite), all 95 files that must be accepted are accepted and all 188 that must be rejected are rejected.
 - `tests/fuzz.c` checks that the three ways to parse agree, that whatever was parsed can be written and parses back to the same text, and that writing it in one call gives the same text as writing it one value at a time. It works with libFuzzer, and has a mutator of its own for when libFuzzer is not available.

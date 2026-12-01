@@ -419,43 +419,74 @@ static void test_containers(void)
     EXPECT_FAIL("/* c */ [1]", JSON_ERR_SYNTAX);
 }
 
-/* json_obj_get_xxx() is the lookup and the getter in one call. */
+/* json_obj_get_xxx() looks a member up, checks its type and stores it. */
 static void test_obj_getters(void)
 {
     json_val *doc = parse("{\"t\":true,\"f\":false,\"i\":-5,\"u\":18446744073709551615,\"r\":1.5,"
-                          "\"s\":\"text\",\"n\":null,\"a\":[1],\"o\":{\"i\":7},\"i\":99}");
+                          "\"s\":\"text\",\"z\":0,\"e\":\"\",\"n\":null,\"a\":[1],\"o\":{\"i\":7},"
+                          "\"i\":99}");
     const json_val *root = doc;
+    bool b = false;
+    int64_t i = 0;
+    uint64_t u = 0;
+    double d = 0;
+    const char *s = NULL;
 
-    CHECK(json_obj_get_bool(root, "t") && !json_obj_get_bool(root, "f"));
-    CHECK(json_obj_get_int(root, "i") == -5);       /* the first of the two */
-    CHECK(json_obj_get_uint(root, "u") == UINT64_MAX);
-    CHECK(json_obj_get_real(root, "r") == 1.5 && json_obj_get_real(root, "i") == -5.0);
-    CHECK_STR(json_obj_get_str(root, "s"), "text");
-    CHECK(json_obj_get_int(json_obj_get(root, "o"), "i") == 7);
+    /* there, and of the type asked for */
+    CHECK(json_obj_get_bool(root, "t", &b) && b);
+    CHECK(json_obj_get_bool(root, "f", &b) && !b);
+    CHECK(json_obj_get_int(root, "i", &i) && i == -5);      /* the first of the two */
+    CHECK(json_obj_get_uint(root, "u", &u) && u == UINT64_MAX);
+    CHECK(json_obj_get_real(root, "r", &d) && d == 1.5);
+    CHECK(json_obj_get_real(root, "i", &d) && d == -5.0);   /* any number is a real */
+    CHECK(json_obj_get_real(root, "u", &d) && d == 18446744073709551615.0);
+    CHECK(json_obj_get_str(root, "s", &s) && strcmp(s, "text") == 0);
+    CHECK(json_obj_get_int(json_obj_get(root, "o"), "i", &i) && i == 7);
 
-    /* a value of another type, or out of range for the type asked for */
-    CHECK(!json_obj_get_bool(root, "i") && !json_obj_get_bool(root, "s"));
-    CHECK(json_obj_get_int(root, "s") == 0 && json_obj_get_int(root, "r") == 0);
-    CHECK(json_obj_get_int(root, "u") == 0 && json_obj_get_uint(root, "i") == 0);
-    CHECK(json_obj_get_real(root, "s") == 0 && json_obj_get_real(root, "t") == 0);
-    CHECK(json_obj_get_str(root, "i") == NULL && json_obj_get_str(root, "n") == NULL);
+    /* a zero and an empty string are values like any other */
+    i = 1, u = 1, d = 1;
+    CHECK(json_obj_get_int(root, "z", &i) && i == 0);
+    CHECK(json_obj_get_uint(root, "z", &u) && u == 0);
+    CHECK(json_obj_get_real(root, "z", &d) && d == 0);
+    CHECK(json_obj_get_str(root, "e", &s) && s[0] == '\0');
+
+    /* another type, or out of range for the type: false, and nothing stored */
+    b = true, i = 42, u = 42, d = 42, s = "kept";
+    CHECK(!json_obj_get_bool(root, "i", &b) && !json_obj_get_bool(root, "s", &b) && b);
+    CHECK(!json_obj_get_bool(root, "n", &b) && b);
+    CHECK(!json_obj_get_int(root, "s", &i) && !json_obj_get_int(root, "r", &i) && i == 42);
+    CHECK(!json_obj_get_int(root, "u", &i) && !json_obj_get_int(root, "t", &i) && i == 42);
+    CHECK(!json_obj_get_uint(root, "i", &u) && !json_obj_get_uint(root, "r", &u) && u == 42);
+    CHECK(!json_obj_get_real(root, "s", &d) && !json_obj_get_real(root, "t", &d) && d == 42);
+    CHECK(!json_obj_get_str(root, "i", &s) && !json_obj_get_str(root, "n", &s));
+    CHECK(!json_obj_get_str(root, "a", &s) && !json_obj_get_str(root, "o", &s));
+    CHECK(strcmp(s, "kept") == 0);
 
     /* no such key, no key, not an object, nothing at all */
-    CHECK(!json_obj_get_bool(root, "none") && json_obj_get_int(root, "none") == 0);
-    CHECK(json_obj_get_uint(root, "none") == 0 && json_obj_get_real(root, "none") == 0);
-    CHECK(json_obj_get_str(root, "none") == NULL);
-    CHECK(json_obj_get_int(root, NULL) == 0 && json_obj_get_str(root, NULL) == NULL);
-    CHECK(json_obj_get_int(json_obj_get(root, "a"), "i") == 0);
-    CHECK(json_obj_get_str(json_obj_get(root, "s"), "s") == NULL);
-    CHECK(!json_obj_get_bool(NULL, "t") && json_obj_get_int(NULL, "i") == 0);
-    CHECK(json_obj_get_uint(NULL, "u") == 0 && json_obj_get_real(NULL, "r") == 0);
-    CHECK(json_obj_get_str(NULL, "s") == NULL);
+    CHECK(!json_obj_get_bool(root, "none", &b) && !json_obj_get_int(root, "none", &i));
+    CHECK(!json_obj_get_uint(root, "none", &u) && !json_obj_get_real(root, "none", &d));
+    CHECK(!json_obj_get_str(root, "none", &s));
+    CHECK(!json_obj_get_int(root, NULL, &i) && !json_obj_get_str(root, NULL, &s));
+    CHECK(!json_obj_get_int(json_obj_get(root, "a"), "i", &i));
+    CHECK(!json_obj_get_str(json_obj_get(root, "s"), "s", &s));
+    CHECK(!json_obj_get_bool(NULL, "t", &b) && !json_obj_get_int(NULL, "i", &i));
+    CHECK(!json_obj_get_uint(NULL, "u", &u) && !json_obj_get_real(NULL, "r", &d));
+    CHECK(!json_obj_get_str(NULL, "s", &s));
+    CHECK(b && i == 42 && u == 42 && d == 42 && strcmp(s, "kept") == 0);
+
+    /* without a place to store the value, only the check is made */
+    CHECK(json_obj_get_bool(root, "t", NULL) && !json_obj_get_bool(root, "i", NULL));
+    CHECK(json_obj_get_int(root, "i", NULL) && !json_obj_get_int(root, "s", NULL));
+    CHECK(json_obj_get_uint(root, "u", NULL) && !json_obj_get_uint(root, "i", NULL));
+    CHECK(json_obj_get_real(root, "r", NULL) && !json_obj_get_real(root, "s", NULL));
+    CHECK(json_obj_get_str(root, "s", NULL) && !json_obj_get_str(root, "i", NULL));
     json_free(doc);
 
-    /* a number kept as text is read as text */
-    doc = json_parse("{\"p\":1.10}", 10, JSON_PARSE_NUM_RAW, NULL);
-    CHECK_STR(json_obj_get_str(doc, "p"), "1.10");
-    CHECK(json_obj_get_int(doc, "p") == 0 && json_obj_get_real(doc, "p") == 0);
+    /* a number kept as text is text, and not a number */
+    doc = json_parse("{\"p\":1.10,\"q\":7}", 16, JSON_PARSE_NUM_RAW, NULL);
+    CHECK(json_obj_get_str(doc, "p", &s) && strcmp(s, "1.10") == 0);
+    CHECK(!json_obj_get_real(doc, "p", &d) && !json_obj_get_int(doc, "q", &i));
+    CHECK(!json_obj_get_uint(doc, "q", &u) && i == 42 && u == 42 && d == 42);
     json_free(doc);
 }
 
