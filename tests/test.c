@@ -490,6 +490,77 @@ static void test_obj_getters(void)
     json_free(doc);
 }
 
+/* json_arr_get_xxx() does the same for an item of an array. */
+static void test_arr_getters(void)
+{
+    json_val *doc = parse("[true,false,-5,18446744073709551615,1.5,\"text\",0,\"\",null,[7],{\"i\":7}]");
+    const json_val *root = doc;
+    bool b = false;
+    int64_t i = 0;
+    uint64_t u = 0;
+    double d = 0;
+    const char *s = NULL;
+    size_t idx;
+
+    /* there, and of the type asked for */
+    CHECK(json_arr_get_bool(root, 0, &b) == 0 && b);
+    CHECK(json_arr_get_bool(root, 1, &b) == 0 && !b);
+    CHECK(json_arr_get_int(root, 2, &i) == 0 && i == -5);
+    CHECK(json_arr_get_uint(root, 3, &u) == 0 && u == UINT64_MAX);
+    CHECK(json_arr_get_real(root, 4, &d) == 0 && d == 1.5);
+    CHECK(json_arr_get_real(root, 2, &d) == 0 && d == -5.0);    /* any number is a real */
+    CHECK(json_arr_get_real(root, 3, &d) == 0 && d == 18446744073709551615.0);
+    CHECK(json_arr_get_str(root, 5, &s) == 0 && strcmp(s, "text") == 0);
+    CHECK(json_arr_get_int(json_arr_get(root, 9), 0, &i) == 0 && i == 7);
+
+    /* a zero and an empty string are values like any other */
+    i = 1, u = 1, d = 1;
+    CHECK(json_arr_get_int(root, 6, &i) == 0 && i == 0);
+    CHECK(json_arr_get_uint(root, 6, &u) == 0 && u == 0);
+    CHECK(json_arr_get_real(root, 6, &d) == 0 && d == 0);
+    CHECK(json_arr_get_str(root, 7, &s) == 0 && s[0] == '\0');
+
+    /* another type, or out of range for the type: -1, and nothing stored */
+    b = true, i = 42, u = 42, d = 42, s = "kept";
+    CHECK(json_arr_get_bool(root, 2, &b) == -1 && json_arr_get_bool(root, 5, &b) == -1);
+    CHECK(json_arr_get_bool(root, 8, &b) == -1 && b);
+    CHECK(json_arr_get_int(root, 5, &i) == -1 && json_arr_get_int(root, 4, &i) == -1);
+    CHECK(json_arr_get_int(root, 3, &i) == -1 && json_arr_get_int(root, 0, &i) == -1 && i == 42);
+    CHECK(json_arr_get_uint(root, 2, &u) == -1 && json_arr_get_uint(root, 4, &u) == -1 && u == 42);
+    CHECK(json_arr_get_real(root, 5, &d) == -1 && json_arr_get_real(root, 0, &d) == -1 && d == 42);
+    CHECK(json_arr_get_str(root, 2, &s) == -1 && json_arr_get_str(root, 8, &s) == -1);
+    CHECK(json_arr_get_str(root, 9, &s) == -1 && json_arr_get_str(root, 10, &s) == -1);
+    CHECK(strcmp(s, "kept") == 0);
+
+    /* past the end, not an array, nothing at all */
+    for (idx = 11; idx != 0; idx = idx < 1000 ? idx * 10 : idx == SIZE_MAX ? 0 : SIZE_MAX) {
+        CHECK(json_arr_get_bool(root, idx, &b) == -1 && json_arr_get_int(root, idx, &i) == -1);
+        CHECK(json_arr_get_uint(root, idx, &u) == -1 && json_arr_get_real(root, idx, &d) == -1);
+        CHECK(json_arr_get_str(root, idx, &s) == -1);
+    }
+    CHECK(json_arr_get_int(json_arr_get(root, 10), 0, &i) == -1);       /* an object */
+    CHECK(json_arr_get_str(json_arr_get(root, 5), 0, &s) == -1);        /* a string */
+    CHECK(json_arr_get_bool(NULL, 0, &b) == -1 && json_arr_get_int(NULL, 0, &i) == -1);
+    CHECK(json_arr_get_uint(NULL, 0, &u) == -1 && json_arr_get_real(NULL, 0, &d) == -1);
+    CHECK(json_arr_get_str(NULL, 0, &s) == -1);
+    CHECK(b && i == 42 && u == 42 && d == 42 && strcmp(s, "kept") == 0);
+
+    /* without a place to store the value, only the check is made */
+    CHECK(json_arr_get_bool(root, 0, NULL) == 0 && json_arr_get_bool(root, 2, NULL) == -1);
+    CHECK(json_arr_get_int(root, 2, NULL) == 0 && json_arr_get_int(root, 5, NULL) == -1);
+    CHECK(json_arr_get_uint(root, 3, NULL) == 0 && json_arr_get_uint(root, 2, NULL) == -1);
+    CHECK(json_arr_get_real(root, 4, NULL) == 0 && json_arr_get_real(root, 5, NULL) == -1);
+    CHECK(json_arr_get_str(root, 5, NULL) == 0 && json_arr_get_str(root, 2, NULL) == -1);
+    json_free(doc);
+
+    /* a number kept as text is text, and not a number */
+    doc = json_parse("[1.10,7]", 8, JSON_PARSE_NUM_RAW, NULL);
+    CHECK(json_arr_get_str(doc, 0, &s) == 0 && strcmp(s, "1.10") == 0);
+    CHECK(json_arr_get_real(doc, 0, &d) == -1 && json_arr_get_int(doc, 1, &i) == -1);
+    CHECK(json_arr_get_uint(doc, 1, &u) == -1 && i == 42 && u == 42 && d == 42);
+    json_free(doc);
+}
+
 /* The loops evaluate their container once, and nest. */
 static int lookups;
 
@@ -2209,6 +2280,7 @@ int main(void)
     test_strings();
     test_containers();
     test_obj_getters();
+    test_arr_getters();
     test_foreach();
     test_null_safety();
     test_type_mismatch();

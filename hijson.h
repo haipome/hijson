@@ -294,24 +294,28 @@ static inline const json_val *json_obj_val(const json_val *obj, size_t idx)
 }
 
 /*
- * A member read and checked in one call. Each of these returns 0 and
- * stores the value in `*out` when `obj` has the key and its value has the
- * type asked for, as json_get_xxx() understands it: json_obj_get_real()
- * takes any number, json_obj_get_str() also the text of a raw number.
- * Otherwise it returns -1 and leaves `*out` as it was, so that a default
- * can be put there first:
+ * A member of an object, or an item of an array, read and checked in one
+ * call. Each of these returns 0 and stores the value in `*out` when the
+ * member or item is there and has the type asked for, as json_get_xxx()
+ * understands it: the _real functions take any number, the _str functions
+ * also the text of a raw number. Otherwise it returns -1 and leaves `*out`
+ * as it was, so that a default can be put there first:
  *
  *     if (json_obj_get_str(params, "market", &market) < 0)    // required
  *         return bad_request();
  *     limit = 100;
  *     json_obj_get_int(params, "limit", &limit);              // optional
  *
+ *     if (json_arr_get_str(params, 0, &market) < 0)           // by position
+ *         return bad_request();
+ *
  * `out` can be NULL to only check.
  */
-static inline int json_obj_get_bool(const json_val *obj, const char *key, bool *out)
-{
-    const json_val *v = json_obj_get(obj, key);
 
+/* The check and the store, for a value that may be NULL. These five serve
+ * the functions after them and are not part of the API. */
+static inline int json_store_bool_(const json_val *v, bool *out)
+{
     if (!json_is_bool(v))
         return -1;
     if (out != NULL)
@@ -319,10 +323,8 @@ static inline int json_obj_get_bool(const json_val *obj, const char *key, bool *
     return 0;
 }
 
-static inline int json_obj_get_int(const json_val *obj, const char *key, int64_t *out)
+static inline int json_store_int_(const json_val *v, int64_t *out)
 {
-    const json_val *v = json_obj_get(obj, key);
-
     if (!json_is_int(v))
         return -1;
     if (out != NULL)
@@ -330,10 +332,8 @@ static inline int json_obj_get_int(const json_val *obj, const char *key, int64_t
     return 0;
 }
 
-static inline int json_obj_get_uint(const json_val *obj, const char *key, uint64_t *out)
+static inline int json_store_uint_(const json_val *v, uint64_t *out)
 {
-    const json_val *v = json_obj_get(obj, key);
-
     if (!json_is_uint(v))
         return -1;
     if (out != NULL)
@@ -341,10 +341,8 @@ static inline int json_obj_get_uint(const json_val *obj, const char *key, uint64
     return 0;
 }
 
-static inline int json_obj_get_real(const json_val *obj, const char *key, double *out)
+static inline int json_store_real_(const json_val *v, double *out)
 {
-    const json_val *v = json_obj_get(obj, key);
-
     if (!json_is_real(v) && !json_is_int(v) && !json_is_uint(v))
         return -1;
     if (out != NULL)
@@ -352,15 +350,63 @@ static inline int json_obj_get_real(const json_val *obj, const char *key, double
     return 0;
 }
 
-static inline int json_obj_get_str(const json_val *obj, const char *key, const char **out)
+static inline int json_store_str_(const json_val *v, const char **out)
 {
-    const json_val *v = json_obj_get(obj, key);
-
     if (json_get_str(v) == NULL)
         return -1;
     if (out != NULL)
         *out = json_get_str(v);
     return 0;
+}
+
+static inline int json_obj_get_bool(const json_val *obj, const char *key, bool *out)
+{
+    return json_store_bool_(json_obj_get(obj, key), out);
+}
+
+static inline int json_obj_get_int(const json_val *obj, const char *key, int64_t *out)
+{
+    return json_store_int_(json_obj_get(obj, key), out);
+}
+
+static inline int json_obj_get_uint(const json_val *obj, const char *key, uint64_t *out)
+{
+    return json_store_uint_(json_obj_get(obj, key), out);
+}
+
+static inline int json_obj_get_real(const json_val *obj, const char *key, double *out)
+{
+    return json_store_real_(json_obj_get(obj, key), out);
+}
+
+static inline int json_obj_get_str(const json_val *obj, const char *key, const char **out)
+{
+    return json_store_str_(json_obj_get(obj, key), out);
+}
+
+static inline int json_arr_get_bool(const json_val *arr, size_t idx, bool *out)
+{
+    return json_store_bool_(json_arr_get(arr, idx), out);
+}
+
+static inline int json_arr_get_int(const json_val *arr, size_t idx, int64_t *out)
+{
+    return json_store_int_(json_arr_get(arr, idx), out);
+}
+
+static inline int json_arr_get_uint(const json_val *arr, size_t idx, uint64_t *out)
+{
+    return json_store_uint_(json_arr_get(arr, idx), out);
+}
+
+static inline int json_arr_get_real(const json_val *arr, size_t idx, double *out)
+{
+    return json_store_real_(json_arr_get(arr, idx), out);
+}
+
+static inline int json_arr_get_str(const json_val *arr, size_t idx, const char **out)
+{
+    return json_store_str_(json_arr_get(arr, idx), out);
 }
 
 /*

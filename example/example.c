@@ -140,6 +140,7 @@ static void config_file(const char *path)
     const json_val *v;
     const char *key;
     const char *listen = NULL;
+    const char *peer = "none";
     int64_t workers = 1;        /* what is used when the file does not say */
     int64_t backlog = 128;
     size_t i;
@@ -170,15 +171,15 @@ static void config_file(const char *path)
         return;
     }
 
-    /* A member is read and checked in one call. One that is missing, or of
-     * another type, leaves the variable as it was. */
+    /* A member or an item is read and checked in one call. One that is
+     * missing, or of another type, leaves the variable as it was. */
     if (json_obj_get_str(root, "listen", &listen) < 0)
         printf("%s: \"listen\" is required\n", path);
     json_obj_get_int(root, "workers", &workers);
     json_obj_get_int(root, "backlog", &backlog);    /* not in the file: stays 128 */
+    json_arr_get_str(json_obj_get(root, "peers"), 1, &peer);    /* an item, by position */
     printf("listen = %s, workers = %lld, backlog = %lld, second peer = %s\n",
-           listen != NULL ? listen : "?", (long long)workers, (long long)backlog,
-           json_get_str(json_arr_get(json_obj_get(root, "peers"), 1)));
+           listen != NULL ? listen : "?", (long long)workers, (long long)backlog, peer);
     json_obj_foreach(root, i, key, v)
         printf("  %-8s %s\n", key, type_name(v));
     json_free(root);

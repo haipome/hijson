@@ -58,6 +58,8 @@ json_obj_get_int(request, "limit", &limit);     /* optional, 100 if there is non
 
 `json_obj_get_bool()`, `json_obj_get_int()`, `json_obj_get_uint()`, `json_obj_get_real()` and `json_obj_get_str()` return 0 and store the value when the object has the key and its value has that type. Otherwise they return -1 and leave the variable as it was.
 
+The same exists for an item of an array, by position: `json_arr_get_bool()`, `json_arr_get_int()`, `json_arr_get_uint()`, `json_arr_get_real()` and `json_arr_get_str()`, as in `json_arr_get_int(params, 0, &id)`.
+
 ## Writing
 
 ```c
@@ -146,7 +148,7 @@ Both read or write the whole file at once.
 
 ## Errors
 
-A failed parse returns NULL and fills in the `json_err` it was given: `code`, the byte offset `pos`, `line` and `col` (both starting at 1), and `msg`, a short text in English. A writer reports its error through `json_writer_error()`. The functions that return an `int` to say whether they succeeded, `json_obj_get_xxx()` and `json_writer_to_file()`, return 0 on success and -1 on failure.
+A failed parse returns NULL and fills in the `json_err` it was given: `code`, the byte offset `pos`, `line` and `col` (both starting at 1), and `msg`, a short text in English. A writer reports its error through `json_writer_error()`. The functions that return an `int` to say whether they succeeded, `json_obj_get_xxx()`, `json_arr_get_xxx()` and `json_writer_to_file()`, return 0 on success and -1 on failure.
 
 | Code | Meaning |
 |------|---------|
@@ -185,6 +187,7 @@ A failed parse returns NULL and fills in the `json_err` it was given: `code`, th
 | `json_object_get()`, `json_array_get()` | `json_obj_get()`, `json_arr_get()` |
 | `json_string_value()`, `json_integer_value()`, `json_real_value()` | `json_get_str()`, `json_get_int()`, `json_get_real()` |
 | `json_object_get()`, `json_is_integer()` and `json_integer_value()` together | `json_obj_get_int()` |
+| `json_array_get()`, `json_is_integer()` and `json_integer_value()` together | `json_arr_get_int()` |
 | `json_object_foreach`, `json_array_foreach` | `json_obj_foreach`, `json_arr_foreach` |
 | `json_object()` ... `json_object_set_new()` | `json_begin_obj()`, `json_add_xxx()`, `json_end_obj()` |
 | `json_array()` ... `json_array_append_new()` | `json_begin_arr()`, `json_put_xxx()`, `json_end_arr()` |
@@ -245,7 +248,7 @@ make fuzz CORPUS=<dir> ITER=1000000     # mutation fuzzing from the JSON files i
 make bench                              # timings, see Performance
 ```
 
-- The unit tests cover every function, 1491 checks in all. They run a second time with an index on every object, however small.
+- The unit tests cover every function, 1539 checks in all. They run a second time with an index on every object, however small.
 - `tests/test_index.c` reaches inside `hijson.c` for what cannot be seen from outside: which objects have an index, and that keys made to collide lose it and are still found.
 - The out-of-memory tests fail each allocation of the parser and of the writer in turn, and check that the error is reported and nothing leaks.
 - Of [JSONTestSuite](https://github.com/nst/JSONTestSuite), all 95 files that must be accepted are accepted and all 188 that must be rejected are rejected.
