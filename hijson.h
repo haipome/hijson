@@ -36,6 +36,9 @@ extern "C" {
 #ifndef JSON_MAX_DEPTH
 #define JSON_MAX_DEPTH 64
 #endif
+#if JSON_MAX_DEPTH < 1
+#error "JSON_MAX_DEPTH must be at least 1"
+#endif
 
 /* ------------------------------------------------------------------------
  * Errors
@@ -138,8 +141,9 @@ struct json_val {
  * error.
  *
  * json_parse()          copies the input, `data` is not needed afterwards.
- * json_parse_inplace()  parses in place without copying: `data` is modified
- *                       and then belongs to the values. Until json_free()
+ * json_parse_inplace()  parses in place without copying: `data` is modified,
+ *                       also when parsing fails, and on success it then
+ *                       belongs to the values. Until json_free()
  *                       it has to stay where it is and must not be changed:
  *                       what the parser checked is not checked again.
  *                       It has to end with a NUL that is not counted in
@@ -571,7 +575,10 @@ void json_put_keyn(json_writer *w, const char *key, size_t len);
  * for the text of an unfinished value is itself an error (JSON_ERR_USAGE).
  *
  * json_writer_to_file() writes the same text to a file, replacing its
- * content. Returns 0 on success, -1 on error.
+ * content. Returns 0 on success and -1 on error: either the writer holds
+ * an error, which json_writer_error() tells, or the file could not be
+ * written, and errno says why. The writer and its text are as before, so
+ * the file can be written again elsewhere.
  */
 const char *json_writer_data(json_writer *w, size_t *len);
 int         json_writer_error(const json_writer *w);    /* JSON_OK or JSON_ERR_xxx */

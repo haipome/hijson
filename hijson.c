@@ -571,7 +571,7 @@ static bool parse_number(parser *ps, json_val *out)
     bool exact = true;      /* `mant` and `scale` say all there is to the number */
     uint64_t mant = 0;
     size_t ndigits;
-    int scale = 0;          /* the number is mant * 10^scale */
+    long scale = 0;         /* the number is mant * 10^scale */
     double d;
 
     if (*p == '-') {
@@ -599,9 +599,9 @@ static bool parse_number(parser *ps, json_val *out)
             mant = mant * 10 + (unsigned)(*p - '0');
         ndigits += (size_t)(p - frac);
         if (p - frac < 100000)
-            scale = -(int)(p - frac);
+            scale = -(long)(p - frac);
         else
-            exact = false;      /* too many to count in an int: strtod() will */
+            exact = false;      /* too many to count here: strtod() will */
     }
     /* Nineteen digits always fit in 64 bits, so the loops above did not
      * check. With more digits, go over them again. */
@@ -609,7 +609,7 @@ static bool parse_number(parser *ps, json_val *out)
         exact = false;
     if (*p == 'e' || *p == 'E') {
         bool exp_neg = false;
-        int exp = 0;
+        long exp = 0;
 
         integer = false;
         p++;
@@ -738,6 +738,8 @@ static bool index_build(json_val *kids, size_t pairs)
 {
     size_t mask = index_slots(pairs) - 1;
     size_t steps = pairs * 8;       /* a table that works takes about one a key */
+    /* Room behind the children that nothing reads as values: it only ever
+     * holds these numbers, and values are aligned for them. */
     uint32_t *table = (uint32_t *)(void *)(kids + pairs * 2);
     uint32_t *slots = table + 1;
     size_t i, at;
@@ -995,6 +997,7 @@ json_val *json_parse_file(const char *path, uint32_t flags, json_err *err)
 {
     FILE *fp = path != NULL ? fopen(path, "rb") : NULL;
     json_doc *doc = NULL;   /* the text is read to just after it */
+    json_doc *trimmed;
     char *text;
     size_t len = 0;
     size_t cap = 0;
@@ -1028,6 +1031,11 @@ json_val *json_parse_file(const char *path, uint32_t flags, json_err *err)
         goto fail;
     }
     fclose(fp);
+    /* The buffer grew by doubling. Give back what the file did not fill; if
+     * that cannot be done, the larger buffer serves as well. */
+    trimmed = JSON_REALLOC(doc, sizeof(*doc) + len + 1);
+    if (trimmed != NULL)
+        doc = trimmed;
     text = (char *)(doc + 1);
     text[len] = '\0';
     return doc_parse(doc, text, len, flags, err);
@@ -1338,7 +1346,7 @@ static void w_cstring(json_writer *w, const char *s)
         d = w->buf + w->len + 1;
         for (i = 0; i < SHORT && !special[(unsigned char)s[i]]; i++)
             d[i] = s[i];
-        if (s[i] == '\0') {
+        if (s[i] == '\0') {         /* no NUL before s[i], so s[i] is there to read */
             d[-1] = '"';
             d[i] = '"';
             w->len += i + 2;
@@ -1808,14 +1816,18 @@ int json_writer_to_file(json_writer *w, const char *path)
     size_t len;
     const char *text = json_writer_data(w, &len);
     FILE *fp;
-    bool ok;
+    int saved;
 
     if (text == NULL || path == NULL)
         return -1;
     fp = fopen(path, "wb");
     if (fp == NULL)
         return -1;
-    ok = fwrite(text, 1, len, fp) == len;
-    ok = fclose(fp) == 0 && ok;
-    return ok ? 0 : -1;
+    if (fwrite(text, 1, len, fp) != len) {
+        saved = errno;      /* the caller may look at it, and fclose() may change it */
+        fclose(fp);
+        errno = saved;
+        return -1;
+    }
+    return fclose(fp) == 0 ? 0 : -1;
 }

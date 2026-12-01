@@ -126,14 +126,18 @@ static void run_parse(const char *name, parse_fn fn, const char *text, size_t le
     for (n = 0; n < 1000; n++) {
         json_err err;
         json_val *doc;
+        int failed;
 
         fail_after = n;
         doc = fn(text, len, &err);
+        failed = fail_after < 0;        /* the failure was reached */
         fail_after = -1;
         if (doc != NULL) {
             CHECK(err.code == JSON_OK);
             json_free(doc);
             CHECK(live == 0);
+            if (failed)
+                continue;       /* an allocation the library can do without */
             printf("%-24s ok after %ld failed allocations\n", name, n);
             return;
         }

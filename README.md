@@ -169,7 +169,7 @@ A failed parse returns NULL and fills in the `json_err` it was given: `code`, th
 
 **Nesting.** Arrays and objects can be nested 64 levels deep, which is far more than messages and configuration files use; `JSON_MAX_DEPTH` changes the limit. Nesting is followed by recursion, which takes about 190 bytes of stack for each level: 12 KB at 64 levels, and close to 100 KB if the limit is raised to 512.
 
-**Locale.** Numbers are read and written with a `.` whatever the locale of the program is. The library never changes the locale.
+**Locale.** Numbers are read and written with a `.` whatever the locale of the program is. The library never changes the locale. A program that changes it has to do so while no other thread parses or writes, as with anything else that uses `strtod()` or `printf()`.
 
 **Structures in the header.** `struct json_val` and `struct json_writer` are defined in `hijson.h`, and the queries (`json_is_xxx()`, `json_get_xxx()`, `json_arr_xxx()`, `json_obj_xxx()`) are inline functions, so reading a field of a parsed value costs no function call. The fields are for the library: use the functions.
 
@@ -253,7 +253,7 @@ make bench                              # timings, see Performance
 make compare YYJSON=<dir>               # the same next to jansson and yyjson
 ```
 
-- The unit tests cover every function, 1603 checks in all. They run a second time with an index on every object, however small. Reals are also read and written under two locales that `make test` builds for the purpose: one with a decimal comma, one whose decimal point is two bytes long.
+- The unit tests cover every function, 1604 checks in all. They run a second time with an index on every object, however small. Reals are also read and written under two locales that `make test` builds for the purpose: one with a decimal comma, one whose decimal point is two bytes long.
 - `tests/test_index.c` reaches inside `hijson.c` for what cannot be seen from outside: which objects have an index, and that keys made to collide lose it and are still found.
 - The out-of-memory tests fail each allocation of the parser and of the writer in turn, and check that the error is reported and nothing leaks.
 - Of [JSONTestSuite](https://github.com/nst/JSONTestSuite), all 95 files that must be accepted are accepted and all 188 that must be rejected are rejected.
