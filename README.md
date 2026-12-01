@@ -163,17 +163,17 @@ A failed parse returns NULL and fills in the `json_err` it was given: `code`, th
 
 ## Things to know
 
-**What the parser rejects.** Comments, trailing commas, single quotes, `NaN` and `Infinity`, a byte order mark, control characters inside a string, invalid UTF-8, a `\u` escape of half a surrogate pair, anything after the value except whitespace, and nesting deeper than 512 levels. There is no flag to accept any of these.
+**What the parser rejects.** Comments, trailing commas, single quotes, `NaN` and `Infinity`, a byte order mark, control characters inside a string, invalid UTF-8, a `\u` escape of half a surrogate pair, anything after the value except whitespace, and nesting deeper than 64 levels. There is no flag to accept any of these.
 
 **Threads.** The library has no global state. Parsed values can be read from several threads at once. A writer belongs to one thread at a time.
 
-**The stack.** Nesting is followed by recursion, which takes about 190 bytes of stack for each level, close to 100 KB at the limit of 512 levels. A thread or coroutine with a smaller stack needs a lower `JSON_MAX_DEPTH`.
+**Nesting.** Arrays and objects can be nested 64 levels deep, which is far more than messages and configuration files use; `JSON_MAX_DEPTH` changes the limit. Nesting is followed by recursion, which takes about 190 bytes of stack for each level: 12 KB at 64 levels, and close to 100 KB if the limit is raised to 512.
 
 **Structures in the header.** `struct json_val` and `struct json_writer` are defined in `hijson.h`, and the queries (`json_is_xxx()`, `json_get_xxx()`, `json_arr_xxx()`, `json_obj_xxx()`) are inline functions, so reading a field of a parsed value costs no function call. The fields are for the library: use the functions.
 
 **Large objects.** The index of an object with more than 64 keys is a hash table that the parser puts behind its members. It takes 6 to 12 bytes for each key, and about a fifth more time to parse such an object. The hash is no secret: when the keys of an object are chosen to fall on the same slot, the parser leaves the index out and the object is searched key by key, so such a text costs no more than it did without the index.
 
-**Build-time options.** `JSON_MAX_DEPTH` changes the nesting limit (512 by default). It sizes `json_writer`, so define it for the whole project. `JSON_MALLOC`, `JSON_REALLOC` and `JSON_FREE` replace the allocator; define them when compiling `hijson.c`. `JSON_INDEX_MIN` is the number of keys above which an object gets its index (64 by default); it is also defined when compiling `hijson.c`.
+**Build-time options.** `JSON_MAX_DEPTH` changes the nesting limit (64 by default). It sizes `json_writer`, so define it for the whole project. `JSON_MALLOC`, `JSON_REALLOC` and `JSON_FREE` replace the allocator; define them when compiling `hijson.c`. `JSON_INDEX_MIN` is the number of keys above which an object gets its index (64 by default); it is also defined when compiling `hijson.c`.
 
 **Keys with `\u0000`.** `json_obj_key()` returns a C string, so a key that contains `\u0000` appears cut at that point. Looking such a key up with `json_obj_getn()` and writing it back with `json_put_val()` both work.
 

@@ -9,7 +9,7 @@
  * Usage:   copy hijson.h and hijson.c into your project. Requires C99.
  *
  * Build-time options:
- *   JSON_MAX_DEPTH                          max nesting depth, default 512.
+ *   JSON_MAX_DEPTH                          max nesting depth, default 64.
  *                                           It sizes json_writer, so define
  *                                           it for the whole project.
  *   JSON_MALLOC / JSON_REALLOC / JSON_FREE  custom allocator, define them
@@ -34,7 +34,7 @@ extern "C" {
 #define HIJSON_VERSION "0.1.0"
 
 #ifndef JSON_MAX_DEPTH
-#define JSON_MAX_DEPTH 512
+#define JSON_MAX_DEPTH 64
 #endif
 
 /* ------------------------------------------------------------------------
