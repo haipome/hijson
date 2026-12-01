@@ -25,8 +25,8 @@ if (root == NULL) {
     return;
 }
 
-int64_t id = json_get_int(json_obj_get(root, "id"));
-const char *name = json_get_str(json_obj_get(json_obj_get(root, "user"), "name"));
+int64_t id = json_obj_get_int(root, "id");
+const char *name = json_obj_get_str(json_obj_get(root, "user"), "name");
 
 size_t i;
 const json_val *tag;
@@ -37,6 +37,7 @@ json_free(root);        /* `name` and `tag` are gone with it */
 ```
 
 - **Queries never fail.** Each one accepts NULL and returns NULL, 0 or false when the value is missing or has another type. This is why the lookups above are chained without a check in between. Use the `json_is_xxx()` functions when the difference between a missing value and a zero matters.
+- **A member is read in one call.** `json_obj_get_int(obj, key)` is short for `json_get_int(json_obj_get(obj, key))`, and there is one for each scalar: `json_obj_get_bool()`, `json_obj_get_int()`, `json_obj_get_uint()`, `json_obj_get_real()` and `json_obj_get_str()`.
 - **The root owns everything.** `json_parse()` returns the only pointer that is not `const`, and `json_free()` takes only that one, so the compiler warns when a value from inside the tree is passed to it. There is no reference counting: every value and string lives until `json_free(root)`, and what has to outlive it must be copied.
 - **Arrays are indexed in O(1)** with `json_arr_size()` and `json_arr_get()`.
 - **The loops evaluate the array or object once**, so it can be a lookup, as with `tags` above.
@@ -168,6 +169,7 @@ A failed parse returns NULL and fills in the `json_err` it was given: `code`, th
 | `json_decref()` on the root | `json_free()` |
 | `json_object_get()`, `json_array_get()` | `json_obj_get()`, `json_arr_get()` |
 | `json_string_value()`, `json_integer_value()`, `json_real_value()` | `json_get_str()`, `json_get_int()`, `json_get_real()` |
+| `json_integer_value(json_object_get(obj, key))` | `json_obj_get_int(obj, key)` |
 | `json_object_foreach`, `json_array_foreach` | `json_obj_foreach`, `json_arr_foreach` |
 | `json_object()` ... `json_object_set_new()` | `json_begin_obj()`, `json_add_xxx()`, `json_end_obj()` |
 | `json_array()` ... `json_array_append_new()` | `json_begin_arr()`, `json_put_xxx()`, `json_end_arr()` |
@@ -226,7 +228,7 @@ make fuzz CORPUS=<dir> ITER=1000000     # mutation fuzzing from the JSON files i
 make bench                              # timings, see Performance
 ```
 
-- The unit tests cover every function, 1364 checks in all.
+- The unit tests cover every function, 1386 checks in all.
 - The out-of-memory tests fail each allocation of the parser and of the writer in turn, and check that the error is reported and nothing leaks.
 - Of [JSONTestSuite](https://github.com/nst/JSONTestSuite), all 95 files that must be accepted are accepted and all 188 that must be rejected are rejected.
 - `tests/fuzz.c` checks that the three ways to parse agree, that whatever was parsed can be written and parses back to the same text, and that writing it in one call gives the same text as writing it one value at a time. It works with libFuzzer, and has a mutator of its own for when libFuzzer is not available.

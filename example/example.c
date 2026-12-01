@@ -30,7 +30,7 @@ static void handle_request(json_writer *w, const char *text)
     json_err err;
     json_val *root = json_parse(text, strlen(text), 0, &err);
     const json_val *params = json_obj_get(root, "params");
-    const char *method = json_get_str(json_obj_get(root, "method"));
+    const char *method = json_obj_get_str(root, "method");
     const char *problem = NULL;
     const json_val *v;
     double sum = 0;
@@ -83,7 +83,7 @@ static void raw_numbers(json_writer *w)
     const char *text = "{\"price\": 1.10, \"volume\": 123456789012345678901234567890}";
     json_val *root = json_parse(text, strlen(text), JSON_PARSE_NUM_RAW, NULL);
 
-    printf("price as text: %s\n", json_get_str(json_obj_get(root, "price")));
+    printf("price as text: %s\n", json_obj_get_str(root, "price"));
 
     json_writer_reset(w);
     json_put_val(w, root);
@@ -167,7 +167,7 @@ static void config_file(const char *path)
         return;
     }
     printf("workers = %lld, second peer = %s\n",
-           (long long)json_get_int(json_obj_get(root, "workers")),
+           (long long)json_obj_get_int(root, "workers"),
            json_get_str(json_arr_get(json_obj_get(root, "peers"), 1)));
     json_obj_foreach(root, i, key, v)
         printf("  %-8s %s\n", key, type_name(v));

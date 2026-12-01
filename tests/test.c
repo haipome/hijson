@@ -419,6 +419,46 @@ static void test_containers(void)
     EXPECT_FAIL("/* c */ [1]", JSON_ERR_SYNTAX);
 }
 
+/* json_obj_get_xxx() is the lookup and the getter in one call. */
+static void test_obj_getters(void)
+{
+    json_val *doc = parse("{\"t\":true,\"f\":false,\"i\":-5,\"u\":18446744073709551615,\"r\":1.5,"
+                          "\"s\":\"text\",\"n\":null,\"a\":[1],\"o\":{\"i\":7},\"i\":99}");
+    const json_val *root = doc;
+
+    CHECK(json_obj_get_bool(root, "t") && !json_obj_get_bool(root, "f"));
+    CHECK(json_obj_get_int(root, "i") == -5);       /* the first of the two */
+    CHECK(json_obj_get_uint(root, "u") == UINT64_MAX);
+    CHECK(json_obj_get_real(root, "r") == 1.5 && json_obj_get_real(root, "i") == -5.0);
+    CHECK_STR(json_obj_get_str(root, "s"), "text");
+    CHECK(json_obj_get_int(json_obj_get(root, "o"), "i") == 7);
+
+    /* a value of another type, or out of range for the type asked for */
+    CHECK(!json_obj_get_bool(root, "i") && !json_obj_get_bool(root, "s"));
+    CHECK(json_obj_get_int(root, "s") == 0 && json_obj_get_int(root, "r") == 0);
+    CHECK(json_obj_get_int(root, "u") == 0 && json_obj_get_uint(root, "i") == 0);
+    CHECK(json_obj_get_real(root, "s") == 0 && json_obj_get_real(root, "t") == 0);
+    CHECK(json_obj_get_str(root, "i") == NULL && json_obj_get_str(root, "n") == NULL);
+
+    /* no such key, no key, not an object, nothing at all */
+    CHECK(!json_obj_get_bool(root, "none") && json_obj_get_int(root, "none") == 0);
+    CHECK(json_obj_get_uint(root, "none") == 0 && json_obj_get_real(root, "none") == 0);
+    CHECK(json_obj_get_str(root, "none") == NULL);
+    CHECK(json_obj_get_int(root, NULL) == 0 && json_obj_get_str(root, NULL) == NULL);
+    CHECK(json_obj_get_int(json_obj_get(root, "a"), "i") == 0);
+    CHECK(json_obj_get_str(json_obj_get(root, "s"), "s") == NULL);
+    CHECK(!json_obj_get_bool(NULL, "t") && json_obj_get_int(NULL, "i") == 0);
+    CHECK(json_obj_get_uint(NULL, "u") == 0 && json_obj_get_real(NULL, "r") == 0);
+    CHECK(json_obj_get_str(NULL, "s") == NULL);
+    json_free(doc);
+
+    /* a number kept as text is read as text */
+    doc = json_parse("{\"p\":1.10}", 10, JSON_PARSE_NUM_RAW, NULL);
+    CHECK_STR(json_obj_get_str(doc, "p"), "1.10");
+    CHECK(json_obj_get_int(doc, "p") == 0 && json_obj_get_real(doc, "p") == 0);
+    json_free(doc);
+}
+
 /* The loops evaluate their container once, and nest. */
 static int lookups;
 
@@ -1982,6 +2022,7 @@ int main(void)
     test_numbers();
     test_strings();
     test_containers();
+    test_obj_getters();
     test_foreach();
     test_null_safety();
     test_type_mismatch();

@@ -75,7 +75,7 @@ typedef struct json_err {
  * All query functions accept NULL and return false / 0 / NULL on NULL or
  * on a type mismatch, so lookups can be chained without checks:
  *
- *     json_get_int(json_obj_get(json_obj_get(root, "a"), "b"))
+ *     json_obj_get_int(json_obj_get(root, "a"), "b")
  *
  * The queries are inline functions, which is why the layout of a value is
  * in this header. Read a value through them, not through its fields.
@@ -286,6 +286,37 @@ static inline const char *json_obj_key(const json_val *obj, size_t idx)
 static inline const json_val *json_obj_val(const json_val *obj, size_t idx)
 {
     return idx < json_obj_size(obj) ? &obj->u.kids[idx * 2 + 1] : NULL;
+}
+
+/*
+ * A member read in one call: json_obj_get_int(obj, "id") is short for
+ * json_get_int(json_obj_get(obj, "id")), and returns 0 in the same cases:
+ * there is no such key, its value has another type, or `obj` is not an
+ * object. Use json_obj_get() and json_is_xxx() to tell these from a zero.
+ */
+static inline bool json_obj_get_bool(const json_val *obj, const char *key)
+{
+    return json_get_bool(json_obj_get(obj, key));
+}
+
+static inline int64_t json_obj_get_int(const json_val *obj, const char *key)
+{
+    return json_get_int(json_obj_get(obj, key));
+}
+
+static inline uint64_t json_obj_get_uint(const json_val *obj, const char *key)
+{
+    return json_get_uint(json_obj_get(obj, key));
+}
+
+static inline double json_obj_get_real(const json_val *obj, const char *key)
+{
+    return json_get_real(json_obj_get(obj, key));
+}
+
+static inline const char *json_obj_get_str(const json_val *obj, const char *key)
+{
+    return json_get_str(json_obj_get(obj, key));
 }
 
 /*
