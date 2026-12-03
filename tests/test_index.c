@@ -181,6 +181,128 @@ static void test_utf8_len(void)
     CHECK(wrong == 0);
 }
 
+/* A number of many bits, for the check of the table of powers: 32 bits to
+ * a limb, the lowest first. */
+typedef struct big {
+    uint32_t limb[40];
+    int      n;
+} big;
+
+static void big_set(big *b, uint64_t hi, uint64_t lo)
+{
+    memset(b, 0, sizeof(*b));
+    b->limb[0] = (uint32_t)lo, b->limb[1] = (uint32_t)(lo >> 32);
+    b->limb[2] = (uint32_t)hi, b->limb[3] = (uint32_t)(hi >> 32);
+    b->n = 4;
+}
+
+static void big_mul(big *b, uint32_t k)
+{
+    uint64_t carry = 0;
+    int i;
+
+    for (i = 0; i < b->n; i++) {
+        carry += (uint64_t)b->limb[i] * k;
+        b->limb[i] = (uint32_t)carry;
+        carry >>= 32;
+    }
+    if (carry != 0)
+        b->limb[b->n++] = (uint32_t)carry;
+}
+
+static int big_bits(const big *b)
+{
+    int i = b->n - 1, bits;
+    uint32_t top;
+
+    while (i > 0 && b->limb[i] == 0)
+        i--;
+    for (bits = 32 * i, top = b->limb[i]; top != 0; top >>= 1)
+        bits++;
+    return bits;
+}
+
+/* The 64 bits of `b` from bit `from` up; bits below bit 0 are zeros. */
+static uint64_t big_get(const big *b, int from)
+{
+    uint64_t v = 0;
+    int i;
+
+    for (i = 0; i < 64; i++) {
+        int bit = from + i;
+
+        if (bit >= 0 && bit / 32 < b->n && (b->limb[bit / 32] >> (bit % 32) & 1))
+            v |= (uint64_t)1 << i;
+    }
+    return v;
+}
+
+/* Every row of the table of powers of ten against what it is said to be:
+ * the first 128 bits of 10^e, which are those of 5^e, rounded down. */
+static void test_pow10_table(void)
+{
+    size_t wrong = 0;
+    long e, i;
+
+    for (e = POW10_FIRST; e <= POW10_LAST; e++) {
+        const uint64_t *row = pow10_bits[e - POW10_FIRST];
+        big low, high;
+        int bits;
+
+        if (e >= 0) {
+            /* 5^e itself, and its first 128 bits */
+            big_set(&low, 0, 1);
+            for (i = 0; i < e; i++)
+                big_mul(&low, 5);
+            bits = big_bits(&low);
+            wrong += row[0] != big_get(&low, bits - 64) || row[1] != big_get(&low, bits - 128);
+        } else {
+            /* t = floor(2^L / 5^-e) for the L that leaves it 128 bits:
+             * t * 5^-e < 2^L <= (t + 1) * 5^-e, so the second product is
+             * one bit longer than the first */
+            big_set(&low, row[0], row[1]);
+            big_set(&high, row[0], row[1] + 1);
+            for (i = 0; i < -e; i++) {
+                big_mul(&low, 5);
+                big_mul(&high, 5);
+            }
+            wrong += big_bits(&high) != big_bits(&low) + 1;
+        }
+        wrong += !(row[0] >> 63);
+        /* one is added to some rows where they are used: it never carries */
+        wrong += row[1] == UINT64_MAX;
+    }
+    CHECK(wrong == 0);
+}
+
+/* decimal_to_double() against strtod(), for numbers of every length and
+ * every power of ten that a double reaches, and a little beyond. */
+static void test_decimal_to_double(void)
+{
+    uint64_t x = 88172645463325252ull;
+    size_t i, wrong = 0, unknown = 0;
+    char text[64];
+    double d, want;
+
+    for (i = 0; i < 300000; i++) {
+        uint64_t w;
+        long q;
+
+        x ^= x << 13, x ^= x >> 7, x ^= x << 17;
+        w = x >> (x >> 58);
+        x ^= x << 13, x ^= x >> 7, x ^= x << 17;
+        q = (long)(x % 700) - 360;
+        snprintf(text, sizeof(text), "%llue%ld", (unsigned long long)w, q);
+        want = strtod(text, NULL);
+        if (!decimal_to_double(w, q, &d))
+            unknown++;
+        else
+            wrong += memcmp(&d, &want, sizeof(d)) != 0;
+    }
+    CHECK(wrong == 0);
+    CHECK(unknown == 0);    /* it happens, but far less often than this */
+}
+
 int main(void)
 {
     static const char *const families[] = {"%u", "k%u", "field_%04u", "user.name.%u", "%08x", "%ux"};
@@ -264,6 +386,8 @@ int main(void)
     test_same_hash();
     test_words();
     test_utf8_len();
+    test_pow10_table();
+    test_decimal_to_double();
 
     printf("%s\n", failures ? "FAILED" : "index of large objects ok");
     return failures != 0;
