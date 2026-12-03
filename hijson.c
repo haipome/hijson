@@ -2260,7 +2260,6 @@ static uint64_t shortest_digits(uint64_t bits, int *power)
  * The text of a real: the fewest digits that read back as `d`, with a
  * point among them from 1e-5 to below 1e16, and with an exponent outside
  * that range. A whole number gets ".0", to read back as a real.
- *
  *     0.1   65.25   100.0   0.00001   1e-06   1.5e+16   1.7976931348623157e+308
  */
 static void w_real(json_writer *w, double d)
@@ -2398,11 +2397,12 @@ static void w_kids_compact(json_writer *w, const json_val *kids, size_t n, bool 
 
     for (i = 0; i < n && w->err == JSON_OK; i++) {
         const json_val *key = obj ? &kids[i++] : NULL, *v = &kids[i];
-        bool str = (v->tag & (7 | JSON_TAG_PLAIN)) == (JSON_TYPE_STR | JSON_TAG_PLAIN);
+        size_t str = (v->tag & (7 | JSON_TAG_PLAIN)) == (JSON_TYPE_STR | JSON_TAG_PLAIN);
+        bool text = str || kind_of(v) == JSON_KIND_RAW;     /* copied as it is */
         bool whole = key == NULL || (key->tag & JSON_TAG_PLAIN);
         /* A comma, the quotes of the key, a colon and the longest integer
          * are 24 bytes. A string takes its length and two quotes instead. */
-        size_t room = 24 + (key != NULL ? len_of(key) : 0) + (str ? len_of(v) : 0);
+        size_t room = 24 + (key != NULL ? len_of(key) : 0) + (text ? len_of(v) : 0);
         size_t len;
         uint64_t m;
         char *d;
@@ -2434,12 +2434,13 @@ static void w_kids_compact(json_writer *w, const json_val *kids, size_t n, bool 
             *d++ = '"';
             *d++ = ':';
         }
-        if (str) {
+        if (text) {
+            /* a number kept as its text has no quotes: both are written over */
             len = len_of(v);
-            *d++ = '"';
-            memcpy(d, v->u.str, len);
-            d += len;
-            *d++ = '"';
+            d[0] = '"';
+            memcpy(d + str, v->u.str, len);
+            d[str + len] = '"';
+            d += len + 2 * str;
         } else if (kind_of(v) == JSON_KIND_UINT || kind_of(v) == JSON_KIND_SINT) {
             m = v->u.u;
             if (kind_of(v) == JSON_KIND_SINT) {
@@ -2453,9 +2454,8 @@ static void w_kids_compact(json_writer *w, const json_val *kids, size_t n, bool 
             memcpy(d, "null", 4);
             d += 4;
         } else if (json_get_type(v) == JSON_TYPE_BOOL) {
-            len = v->u.u ? 4 : 5;
-            memcpy(d, v->u.u ? "true" : "false", len);
-            d += len;
+            memcpy(d, v->u.u ? "true" : "false", 5);    /* "true" and the NUL after it */
+            d += v->u.u ? 4 : 5;
         } else {
             /* a container, a real, or a string to look at: after the key */
             w->len = (size_t)(d - w->buf);

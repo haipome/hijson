@@ -1719,7 +1719,7 @@ static void test_writer_val_room(void)
         ",\"e\\n\":18446744073709551615,\"m\":\"e\\n\"}",
     };
     char text[1200];
-    size_t t, n, len, wrong = 0;
+    size_t t, n, len, raw, wrong = 0;
     json_writer w;
     json_val *doc;
 
@@ -1730,12 +1730,14 @@ static void test_writer_val_room(void)
             text[6 + n] = '"';
             strcpy(text + 7 + n, tails[t]);
             len = strlen(text);
-            doc = json_parse(text, len, 0, NULL);
-            json_writer_init(&w, 0);
-            json_put_val(&w, doc);
-            wrong += doc == NULL || strcmp(text_of(&w), text) != 0;
-            json_writer_clear(&w);
-            json_free(doc);
+            for (raw = 0; raw < 2; raw++) {     /* and with the numbers kept as their text */
+                doc = json_parse(text, len, raw ? JSON_PARSE_NUM_RAW : 0, NULL);
+                json_writer_init(&w, 0);
+                json_put_val(&w, doc);
+                wrong += doc == NULL || strcmp(text_of(&w), text) != 0;
+                json_writer_clear(&w);
+                json_free(doc);
+            }
         }
     }
     CHECK(wrong == 0);
