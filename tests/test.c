@@ -2074,6 +2074,47 @@ static void test_writer_string_places(void)
 }
 
 /* Integers at every number of digits, against printf(). */
+/* Doubles of every kind, written and read back: by this library and by
+ * strtod(), the same bits come back, and no text of fewer digits would do
+ * as far as printf() can tell. */
+static void test_real_round_trip(void)
+{
+    uint64_t x = 0x243f6a8885a308d3ull, bits;
+    size_t i, wrong = 0;
+    char buf[64], tmp[64];
+    double d, back;
+    json_writer w;
+    json_val *v;
+    int p, digits;
+    char *s;
+
+    for (i = 0; i < 200000; i++) {
+        x ^= x << 13, x ^= x >> 7, x ^= x << 17;
+        bits = i % 4 == 0 ? x >> (12 + x % 50) : x;     /* a quarter of them below the normal ones */
+        if ((bits >> 52 & 0x7ff) == 0x7ff)
+            bits &= ~((uint64_t)1 << 62);               /* neither infinite nor not a number */
+        memcpy(&d, &bits, sizeof(d));
+        json_writer_init_buf(&w, buf, sizeof(buf), 0);
+        json_put_real(&w, d);
+        s = (char *)json_writer_data(&w, NULL);
+        v = s != NULL ? json_parse(s, strlen(s), 0, NULL) : NULL;
+        back = json_get_real(v);
+        wrong += v == NULL || !json_is_real(v) || memcmp(&back, &d, sizeof(d)) != 0;
+        json_free(v);
+        if (s == NULL || i % 16 != 0)
+            continue;
+        back = strtod(s, NULL);
+        wrong += memcmp(&back, &d, sizeof(d)) != 0;
+        for (digits = 0; *s != '\0' && *s != 'e'; s++)
+            digits += (*s >= '1' && *s <= '9') || (*s == '0' && digits > 0);
+        for (p = 1; p < digits; p++) {      /* fewer digits, rounded the best way, do not read back */
+            snprintf(tmp, sizeof(tmp), "%.*e", p - 1, d);
+            wrong += strtod(tmp, NULL) == d && d != 0;
+        }
+    }
+    CHECK(wrong == 0);
+}
+
 static void test_writer_integer_digits(void)
 {
     char want[32], buf[64];
@@ -2136,7 +2177,18 @@ static void test_writer_numbers(void)
     CHECK_PUT_REAL(123456789012345.0, "123456789012345.0");
     CHECK_PUT_REAL(1e20, "1e+20");
     CHECK_PUT_REAL(1e-7, "1e-07");
-    CHECK_PUT_REAL(5e-324, "4.94065645841247e-324");
+    CHECK_PUT_REAL(5e-324, "5e-324");       /* the fewest digits, also where bits are few */
+    CHECK_PUT_REAL(2.2250738585072014e-308, "2.2250738585072014e-308");
+    /* a point from 1e-5 to below 1e16, an exponent outside */
+    CHECK_PUT_REAL(1e-5, "0.00001");
+    CHECK_PUT_REAL(9.999e-6, "9.999e-06");
+    CHECK_PUT_REAL(1.2345678901234568e-5, "0.000012345678901234568");
+    CHECK_PUT_REAL(9007199254740992.0, "9007199254740992.0");
+    CHECK_PUT_REAL(9999999999999998.0, "9999999999999998.0");
+    CHECK_PUT_REAL(1e16, "1e+16");
+    CHECK_PUT_REAL(12345678901234568.0, "1.2345678901234568e+16");
+    CHECK_PUT_REAL(1796227560.123456, "1796227560.123456");
+    CHECK_PUT_REAL(1796227560.1234567, "1796227560.1234567");
     CHECK_PUT_REAL(DBL_MAX, "1.7976931348623157e+308");
     CHECK_PUT_REAL(-65.613616999999977, "-65.61361699999998");
     /* around the eight places the search starts at, and the 10^7 it stops at */
@@ -2893,6 +2945,7 @@ int main(void)
     test_writer_string_places();
     test_writer_numbers();
     test_writer_integer_digits();
+    test_real_round_trip();
     test_writer_usage();
     test_put_val();
     test_files();

@@ -558,7 +558,7 @@ void json_put_null(json_writer *w);
 void json_put_bool(json_writer *w, bool b);
 void json_put_int(json_writer *w, int64_t n);
 void json_put_uint(json_writer *w, uint64_t n);
-void json_put_real(json_writer *w, double d);       /* reads back as the same double */
+void json_put_real(json_writer *w, double d);       /* the fewest digits that read back as d */
 void json_put_str(json_writer *w, const char *s);   /* valid UTF-8, not NULL */
 void json_put_strn(json_writer *w, const char *s, size_t len);
 

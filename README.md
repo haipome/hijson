@@ -1,10 +1,10 @@
 # hijson
 
-A small JSON library for C with a clean, elegant API and high performance in ordinary use. It is one header and one source file, about 3,000 lines together, with no dependency other than the standard library.
+A small JSON library for C with a clean, elegant API and high performance in ordinary use. It is one header and one source file, about 3,600 lines together, with no dependency other than the standard library.
 
 Reading parses a text into an immutable tree of values and returns its root. Every value and every string belongs to the root and is released by a single `json_free()`. Writing goes through a `json_writer` that emits text directly, without building a tree first.
 
-The API is in the style of jansson, with every name starting with `json_`. Ordinary use is the messages a server exchanges: on those it is about twenty times faster than jansson and about as fast as yyjson: a small message is parsed with a single allocation instead of one per value, and a message is written without building a tree at all. On large files yyjson, which is seven times the size, is still 1.1 to 2 times faster, and 6 to 10 times where the numbers are reals of 15 to 17 digits.
+The API is in the style of jansson, with every name starting with `json_`. Ordinary use is the messages a server exchanges: on those it is about twenty times faster than jansson and about as fast as yyjson: a small message is parsed with a single allocation instead of one per value, and a message is written without building a tree at all. On large files yyjson, which is more than five times the size, is still 1.2 to 2 times faster.
 
 The parser is strict. It accepts RFC 8259 JSON in UTF-8 and nothing else.
 
@@ -134,7 +134,7 @@ An integer from 0 to `INT64_MAX` is both an int and a uint. `json_get_real()` re
 
 With the flag `JSON_PARSE_NUM_RAW` numbers are not converted at all. `json_is_num()` is true and `json_get_str()` returns the text as it was written, so `1.10` stays `1.10` and an integer of any length keeps all its digits. `json_put_val()` writes such a number back unchanged.
 
-`json_put_real()` writes a text that reads back as exactly the same double. Between 1e-5 and 2^53 it is the shortest such text (`0.1`, `1.0`, `65.25`). Outside that range it has 15 to 17 significant digits.
+`json_put_real()` writes the shortest text that reads back as exactly the same double: `0.1`, `1.0`, `65.25`. From 1e-5 to below 1e16 the text has a point, and outside that range an exponent: `1e-06`, `1.5e+16`.
 
 ## Files
 
@@ -172,13 +172,13 @@ A failed parse returns NULL and fills in the `json_err` it was given: `code`, th
 
 **Memory.** A parsed value takes 16 bytes, and `json_parse()` keeps a copy of the text next to the values. Together that is 2 to 4 times the size of an ordinary text. The worst case is an array of single digits, `[1,1,1,...]`: 9 times the size of the text once parsed, and for a moment up to 25 times while it is parsed. A server that accepts JSON from outside should limit the size of a text with this in mind.
 
-**Locale.** Numbers are read and written with a `.` whatever the locale of the program is. The library never changes the locale. A program that changes it has to do so while no other thread parses or writes, as with anything else that uses `strtod()` or `printf()`.
+**Locale.** Numbers are read and written with a `.` whatever the locale of the program is. The library never changes the locale. A program that changes it has to do so while no other thread parses, as with anything else that uses `strtod()`, which the parser still asks for a few numbers in a million.
 
 **Structures in the header.** `struct json_val` and `struct json_writer` are defined in `hijson.h`, and the queries (`json_is_xxx()`, `json_get_xxx()`, `json_arr_xxx()`, `json_obj_xxx()`) are inline functions, so reading a field of a parsed value costs no function call. The fields are for the library: use the functions.
 
 **Large objects.** The index of an object with more than 64 keys is a hash table that the parser puts behind its members. It takes 6 to 12 bytes for each key, and about a third more time to parse such an object. The hash is no secret: when the keys of an object are chosen to fall on the same slot, the parser leaves the index out and the object is searched key by key, so such a text costs no more than it did without the index.
 
-**Build-time options.** `JSON_MAX_DEPTH` changes the nesting limit (64 by default). It sizes `json_writer`, so define it for the whole project. `JSON_MALLOC`, `JSON_REALLOC` and `JSON_FREE` replace the allocator; define them when compiling `hijson.c`. `JSON_INDEX_MIN` is the number of keys above which an object gets its index (64 by default); it is also defined when compiling `hijson.c`. So is `JSON_PLAIN_C`, which leaves out what is not C99: with gcc and clang the library uses a few builtins of the compiler, and SSE2 on x86, to look at several bytes at once. Other compilers get the plain code without asking. The results are the same either way.
+**Build-time options.** `JSON_MAX_DEPTH` changes the nesting limit (64 by default). It sizes `json_writer`, so define it for the whole project. `JSON_MALLOC`, `JSON_REALLOC` and `JSON_FREE` replace the allocator; define them when compiling `hijson.c`. `JSON_INDEX_MIN` is the number of keys above which an object gets its index (64 by default); it is also defined when compiling `hijson.c`. So is `JSON_PLAIN_C`, which leaves out what is not C99: with gcc and clang the library uses a few builtins of the compiler, its integers of 128 bits, and SSE2 on x86, to look at several bytes at once. Other compilers get the plain code without asking. The results are the same either way.
 
 **Keys with `\u0000`.** `json_obj_key()` returns a C string, so a key that contains `\u0000` appears cut at that point. Looking such a key up with `json_obj_getn()` and writing it back with `json_put_val()` both work.
 
@@ -212,9 +212,9 @@ A server does three different things with JSON: it builds a message from fields,
 
 | | hijson | jansson | yyjson |
 |---|--------|---------|--------|
-| Build a reply of 250 bytes from fields | 195 | 3380 | 265 |
-| Parse a request of 239 bytes and read 6 fields | 215 | 4970 | 195 |
-| Parse 250 bytes, change one field, write them back | 450 | 8150 | 585 |
+| Build a reply of 250 bytes from fields | 185 | 3380 | 260 |
+| Parse a request of 239 bytes and read 6 fields | 210 | 4930 | 190 |
+| Parse 250 bytes, change one field, write them back | 425 | 7830 | 570 |
 
 `make bench` measures the hijson column; the messages are in `bench/bench.c`. For the first row jansson and yyjson build a tree and then write it. For the third, jansson changes the parsed tree, and yyjson copies the parsed document into one that can be changed.
 
@@ -222,10 +222,10 @@ For large texts, throughput in MB/s, as parse / write back. Parsing includes fre
 
 | File | hijson | jansson | yyjson |
 |------|--------|---------|--------|
-| twitter.json (mostly strings) | 1525 / 2140 | 62 / 162 | 2320 / 3000 |
-| citm_catalog.json (mostly structure) | 1710 / 1015 | 86 / 84 | 2260 / 2010 |
-| a list of 60,000 trades with short decimals | 680 / 420 | 27 / 111 | 765 / 675 |
-| canada.json (coordinates of 15 to 17 digits) | 126 / 74 | 31 / 102 | 783 / 721 |
+| twitter.json (mostly strings) | 1550 / 2440 | 61 / 161 | 2340 / 3230 |
+| citm_catalog.json (mostly structure) | 1780 / 1155 | 88 / 84 | 2320 / 2080 |
+| a list of 60,000 trades with short decimals | 690 / 500 | 29 / 110 | 845 / 705 |
+| canada.json (coordinates of 15 to 17 digits) | 630 / 395 | 33 / 110 | 820 / 770 |
 
 `make bench FILES="a.json b.json"` measures hijson on files of your own.
 
@@ -235,7 +235,7 @@ Looking a key up takes 10 ns in an object of 8 keys, 17 ns with 32 keys and 27 n
 
 Measured in December 2026 with gcc 13 at `-O2` on one virtual machine (Xeon, 2.1 GHz, shared), taking the best run of each. jansson is its master branch of November 2026, which is 2.15.1 with later changes, and yyjson is 0.13.0. Results moved by about 15% between runs, so a difference smaller than that means nothing. `make compare` runs the three libraries side by side on your own machine.
 
-Where hijson is far behind is canada.json. A number of more than 15 significant digits is read with `strtod()`, and a double that needs 16 or 17 is printed with `snprintf()`. yyjson has algorithms of its own for both, and jansson has one for printing, which makes this the one case where jansson writes faster than hijson. It is left as it is on purpose: a number that needs that much precision is usually sent as a string.
+A real costs the same whatever its length: about 35 ns to read and as much to write, for 17 digits as for 5. Both are done with integers, by the algorithm of Eisel and Lemire for reading and by Schubfach for writing, and `strtod()` is asked only for the few numbers in a million that the first cannot settle. The powers of ten they need are a table of 10 KB at the end of `hijson.c`.
 
 ## Example
 
@@ -256,8 +256,9 @@ make bench                              # timings, see Performance
 make compare YYJSON=<dir>               # the same next to jansson and yyjson
 ```
 
-- The unit tests cover every function, 1620 checks in all. They run a second time with an index on every object, however small, and a third time with `JSON_PLAIN_C`. Reals are also read and written under two locales that `make test` builds for the purpose: one with a decimal comma, one whose decimal point is two bytes long.
-- `tests/test_index.c` reaches inside `hijson.c` for what cannot be seen from outside: which objects have an index, that keys made to collide lose it and are still found, that the test the writer makes on eight bytes of a string at a time agrees with the one made byte by byte, and that the quick check of a UTF-8 character of two or three bytes agrees with the full one.
+- The unit tests cover every function, 1631 checks in all. They run a second time with an index on every object, however small, and a third time with `JSON_PLAIN_C`. Reals are also read and written under two locales that `make test` builds for the purpose: one with a decimal comma, one whose decimal point is two bytes long.
+- `tests/test_index.c` reaches inside `hijson.c` for what cannot be seen from outside: which objects have an index, that keys made to collide lose it and are still found, that the test the writer makes on eight bytes of a string at a time agrees with the one made byte by byte, that the quick check of a UTF-8 character of two or three bytes agrees with the full one, that every row of the table of powers of ten is what it is said to be, and that reals are read as `strtod()` reads them.
+- Reals were also checked outside `make test`: reading against the expected bits of the 5.3 million numbers of [parse-number-fxx-test-data](https://github.com/nigeltao/parse-number-fxx-test-data) and against `strtod()` on 30 million generated texts; writing on 6 million doubles of every kind, which all read back the same and are as short as `printf()` can find.
 - The out-of-memory tests fail each allocation of the parser and of the writer in turn, and check that the error is reported and nothing leaks.
 - Of [JSONTestSuite](https://github.com/nst/JSONTestSuite), all 95 files that must be accepted are accepted and all 188 that must be rejected are rejected.
 - `tests/fuzz.c` checks that the three ways to parse agree, that whatever was parsed can be written and parses back to the same text, that writing it in one call gives the same text as writing it one value at a time and as writing its members with `json_add_xxx()`, and that looking a key up gives the first member with that key, with an index or without. It works with libFuzzer, and has a mutator of its own for when libFuzzer is not available.

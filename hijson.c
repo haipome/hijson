@@ -8,7 +8,6 @@
 #include <errno.h>
 #include <float.h>
 #include <locale.h>
-#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -208,8 +207,7 @@ static const double powers_of_ten[] = {
  * The short ways to read and to write a real count on arithmetic that is
  * done in the precision of a double and exactly as it is written. It is
  * not where intermediate results are wider (x87), nor under -ffast-math.
- * There every real goes through strtod() and snprintf(), which is slower
- * and as correct.
+ * There such a real is worked out with integers, like the longer ones.
  */
 #ifdef __FAST_MATH__
 #define EXACT_MATH 0
@@ -227,14 +225,12 @@ static bool is_finite(double d)
     return (bits >> 52 & 0x7ff) != 0x7ff;
 }
 
-/* ------------------------------------------------------------------------
- * Reals, from decimal digits to a double
- *
- * A number of up to 15 digits with a small power of ten takes one
- * multiplication or division of doubles (see parse_number_tail()). The
- * others are worked out here with integers, and the few that cannot be
- * settled this way go to strtod().
- * --------------------------------------------------------------------- */
+/*
+ * Reals, from decimal digits to a double. A number of up to 15 digits with
+ * a small power of ten takes one multiplication or division of doubles (see
+ * parse_number_tail()). The others are worked out here with integers, and
+ * the few that cannot be settled this way go to strtod().
+ */
 
 /*
  * The powers of ten from 10^POW10_FIRST to 10^POW10_LAST, each as its first
@@ -276,8 +272,6 @@ JSON_INLINE unsigned leading_zeros(uint64_t x)
 
     if (!(x >> 32))
         n += 32, x <<= 32;
-    if (!(x >> 48))
-        n += 16, x <<= 16;
     for (; !(x >> 63); x <<= 1)
         n++;
     return n;
@@ -334,11 +328,9 @@ static bool decimal_to_double(uint64_t w, long q, double *out)
     unsigned lz, up, shift;
     long e;     /* the exponent as a double stores it, 1 to 2046 */
 
-    if (w == 0 || q < POW10_FIRST) {
-        /* w < 2^64, and 2^64 * 10^-343 is less than half the smallest double */
-        *out = 0;
+    *out = 0;
+    if (w == 0 || q < POW10_FIRST)  /* 2^64 * 10^-343 is less than half the smallest double */
         return true;
-    }
     if (q > 308) {      /* 10^309 is above the largest double */
         *out = double_of_bits((uint64_t)0x7ff << 52);
         return true;
@@ -367,11 +359,7 @@ static bool decimal_to_double(uint64_t w, long q, double *out)
          * them fall off the end. The stored exponent is 0, unless rounding
          * up reaches the smallest normal double, and then `hidden` is the
          * very bit that says so. */
-        if (1 - e >= 64) {
-            *out = 0;
-            return true;
-        }
-        m >>= 1 - e;
+        m = 1 - e < 64 ? m >> (1 - e) : 0;
         *out = double_of_bits((m + (m & 1)) >> 1);
         return true;
     }
@@ -2168,91 +2156,194 @@ void json_put_uint(json_writer *w, uint64_t n)
 }
 
 /*
- * Write the non-negative double `a` in plain notation with the fewest
- * digits that read back as `a`, if 53 bits of digits are enough.
- *
- * This looks for the smallest k such that a * 10^k is, to within rounding,
- * an integer m. Since m and 10^k are exact doubles, m / 10^k is correctly
- * rounded, which is what a parser computes for the text "m e-k". So when
- * the division gives back `a`, the text is proven right.
- *
- * The search starts at eight places when `a` is below 10^7 and not whole,
- * which finds most decimals met in practice at the first try. Nothing is
- * missed: if fewer places are enough, m * 10^k has at most 15 digits at
- * k = 8, where the product still rounds to the same digits followed by
- * zeros. The zeros are dropped afterwards.
+ * cp * g / 2^128, where g is the 128 bits (g_hi, g_lo). The bits that fall
+ * off the end are not dropped: the last bit of the result is set if any of
+ * them is. A result that looks even is then exactly what it says, and one
+ * that looks odd is known to lie strictly between two.
  */
-static bool w_real_plain(json_writer *w, double a, bool neg)
+JSON_INLINE uint64_t round_to_odd(uint64_t g_hi, uint64_t g_lo, uint64_t cp)
 {
-    char tmp[48];
-    char *end = tmp + sizeof(tmp);
-    char *p = end;
-    uint64_t m = 0;
-    int k, i;
+    uint64_t x_lo, y_lo;
+    uint64_t x_hi = mul_wide(cp, g_lo, &x_lo);
+    uint64_t y_hi = mul_wide(cp, g_hi, &y_lo);
 
-    for (k = a < 1e7 && a != (double)(uint64_t)a ? 8 : 0; ; k++) {
-        double t;
-
-        if (k > 22 || (t = a * powers_of_ten[k]) >= EXACT_INT_MAX)
-            return false;
-        m = (uint64_t)t;
-        if (t - (double)m >= 0.5)
-            m++;
-        if ((double)m / powers_of_ten[k] == a)
-            break;
-    }
-    for (; k > 0 && m % 10 == 0; k--)
-        m /= 10;
-
-    /* the digits of m, with a point before the last k of them */
-    if (k == 0)
-        *--p = '0';     /* keep it a real when read back: "12.0" */
-    for (i = 0; i <= k || m > 0; i++) {
-        if (i == k)
-            *--p = '.';
-        *--p = (char)('0' + m % 10);
-        m /= 10;
-    }
-    if (neg)
-        *--p = '-';
-    w_append(w, p, (size_t)(end - p));
-    return true;
+    y_lo += x_hi;
+    y_hi += y_lo < x_hi;
+    return y_hi | (y_lo > 1);
 }
 
+/*
+ * The shortest decimal number that reads back as the double of the given
+ * bits, which is positive and finite: its digits are returned as an
+ * integer, and the power of ten that goes with them is stored. When
+ * several numbers of that length would do, it is the nearest to the double.
+ * The digits may end in zeros. This is the Schubfach algorithm
+ * (R. Giulietti, "The Schubfach way to render doubles", 2020), written
+ * after the implementation of A. Bolz.
+ *
+ * The double is c * 2^q. Every number between the points halfway to its
+ * two neighbours reads back as it, and so do those two points when c is
+ * even, since a tie goes to the even double. The number wanted is the one
+ * in that interval with the fewest digits.
+ *
+ * 10^k is the largest power of ten that is not longer than the interval.
+ * A shorter number would be a multiple of 10^(k+1): the interval is not as
+ * long as that, so it holds at most one, the one below the double or the
+ * one above. If neither is in it, the multiples of 10^k next to the double
+ * are tried. At least one of those is in, and if both are, the nearer one
+ * is taken.
+ *
+ * To compare, the double and the two ends of the interval are divided by
+ * 10^k, which is a multiplication by 128 bits of 10^-k, and two more bits
+ * are kept than the whole part: `vb`, `lower` and `upper` are four times
+ * the quotients. The quotients are not whole numbers, and what decides is
+ * on which side of a multiple of 4 or of 40 each one lies, so the bits
+ * that fall off are gathered by round_to_odd() and not lost.
+ */
+static uint64_t shortest_digits(uint64_t bits, int *power)
+{
+    const uint64_t hidden = (uint64_t)1 << 52;  /* the first of the 53 bits, which is not stored */
+    uint64_t frac = bits & (hidden - 1);
+    long expo = (long)(bits >> 52);
+    uint64_t c = expo != 0 ? frac | hidden : frac;
+    long q = expo != 0 ? expo - 1075 : -1074;
+    bool even = (c & 1) == 0;
+    /* below a power of two the doubles are twice as close: the lower half
+     * of the interval is half as long as the upper */
+    bool closer = frac == 0 && expo > 1;
+    const uint64_t *row;
+    uint64_t g_hi, g_lo, vb, lower, upper, s, t;
+    bool below, above;
+    long k, h;
+
+    /* a whole number below 2^53 is its own digits */
+    if (q <= 0 && q > -53 && (c & (((uint64_t)1 << -q) - 1)) == 0) {
+        *power = 0;
+        return c >> -q;
+    }
+    /* k = floor(log10(2^q)), or floor(log10(3/4 * 2^q)) for the shorter
+     * interval: 1262611 / 2^22 is log10(2) and 524031 / 2^22 is log10(4/3),
+     * closely enough for every double. A multiple of 2^22 keeps the number
+     * that is shifted above zero. */
+    k = (long)((q * (int64_t)1262611 - (closer ? 524031 : 0) + ((int64_t)400 << 22)) >> 22) - 400;
+    /* 10^-k has to be rounded up: one more than its row, which is rounded
+     * down, unless the row is the whole power */
+    row = pow10_bits[-k - POW10_FIRST];
+    g_hi = row[0];
+    g_lo = row[1] + (k > 0 || k < -55);
+    h = q + log2_pow10(-k) + 1;     /* 1 to 4: what the two powers leave over */
+
+    vb = round_to_odd(g_hi, g_lo, (4 * c) << h);
+    lower = round_to_odd(g_hi, g_lo, (4 * c - 2 + closer) << h) + !even;
+    upper = round_to_odd(g_hi, g_lo, (4 * c + 2) << h) - !even;
+
+    s = vb / 4;
+    if (s >= 10) {
+        t = s / 10;     /* t * 10^(k+1) is below the double, the next one above */
+        below = lower <= 40 * t;
+        above = 40 * t + 40 <= upper;
+        if (below != above) {
+            *power = (int)k + 1;
+            return t + above;
+        }
+    }
+    *power = (int)k;
+    below = lower <= 4 * s;
+    above = 4 * s + 4 <= upper;
+    if (below != above)
+        return s + above;
+    /* both are in: the nearer one, and the even one from halfway */
+    return s + (vb > 4 * s + 2 || (vb == 4 * s + 2 && (s & 1) != 0));
+}
+
+/*
+ * The text of a real: the fewest digits that read back as `d`, with a
+ * point among them from 1e-5 to below 1e16, and with an exponent outside
+ * that range. A whole number gets ".0", to read back as a real.
+ *
+ *     0.1   65.25   100.0   0.00001   1e-06   1.5e+16   1.7976931348623157e+308
+ */
 static void w_real(json_writer *w, double d)
 {
-    char tmp[64];
-    const char *point;
+    uint64_t bits, m = 0;
+    unsigned n, i, len;
+    int power = 0, point, x;
+    bool neg, expo;
     char *p;
-    double a = d < 0 ? -d : d;
-    int prec = 15;
 
     if (!is_finite(d)) {
         w_fail(w, JSON_ERR_NUMBER);
         return;
     }
-    if (EXACT_MATH && (a == 0 || (a >= 1e-5 && a < EXACT_INT_MAX))) {
-        if (w_real_plain(w, a, signbit(d) != 0))
-            return;
-        prec = 16;      /* 15 digits would have been found above */
+    memcpy(&bits, &d, sizeof(bits));
+    neg = bits >> 63 != 0;
+    bits &= ~((uint64_t)1 << 63);
+    if (bits != 0) {
+        m = shortest_digits(bits, &power);
+        /* zeros at the end go to the power of ten */
+        while (m % 100000000 == 0)
+            m /= 100000000, power += 8;
+        if (m % 10000 == 0)
+            m /= 10000, power += 4;
+        if (m % 100 == 0)
+            m /= 100, power += 2;
+        if (m % 10 == 0)
+            m /= 10, power += 1;
     }
-    /* 17 digits always round-trip. Fewer usually do, and read better. */
-    for (; prec <= 17; prec++) {
-        snprintf(tmp, sizeof(tmp), "%.*g", prec, d);
-        if (prec == 17 || strtod(tmp, NULL) == d)
-            break;
+    n = count_digits(m);
+    point = (int)n + power;     /* the number is 0.ddd * 10^point */
+    x = point - 1;              /* and d.dd * 10^x */
+    expo = point < -4 || point > 16;
+
+    /* The length comes first, so that the text is written where it stays. */
+    if (expo)
+        len = n + (n > 1) + (x <= -100 || x >= 100 ? 5 : 4);
+    else if (point <= 0)
+        len = n + 2 + (unsigned)-point;
+    else
+        len = (unsigned)point < n ? n + 1 : (unsigned)point + 2;
+    if (!w_reserve(w, len + neg))
+        return;
+    p = w->buf + w->len;
+    w->len += len + neg;
+    if (neg)
+        *p++ = '-';
+
+    if (expo) {
+        /* d.ddde+XX: the first digit, a point if more follow, the exponent */
+        put_digits(p + 1 + n, m);
+        p[0] = p[1];
+        p[1] = '.';
+        p += n > 1 ? n + 1 : 1;
+        *p++ = 'e';
+        *p++ = x < 0 ? '-' : '+';
+        x = x < 0 ? -x : x;
+        if (x >= 100)
+            *p++ = (char)('0' + x / 100);
+        *p++ = (char)('0' + x / 10 % 10);
+        *p = (char)('0' + x % 10);
+    } else if (point <= 0) {
+        /* 0.000ddd */
+        *p++ = '0';
+        *p++ = '.';
+        for (; point < 0; point++)
+            *p++ = '0';
+        put_digits(p + n, m);
+    } else if ((unsigned)point < n) {
+        /* dd.ddd: written one place to the right, and the digits before
+         * the point move back */
+        put_digits(p + 1 + n, m);
+        for (i = 0; i < (unsigned)point; i++)
+            p[i] = p[i + 1];
+        p[point] = '.';
+    } else {
+        /* ddd000.0 */
+        put_digits(p + n, m);
+        for (i = n; i < (unsigned)point; i++)
+            p[i] = '0';
+        p[point] = '.';
+        p[point + 1] = '0';
     }
-    /* snprintf() follows the locale: its decimal point becomes a '.', and
-     * what came after it moves up when the point was more than one byte. */
-    point = localeconv()->decimal_point;
-    p = *point != '\0' ? strstr(tmp, point) : NULL;
-    if (p != NULL) {
-        *p = '.';
-        memmove(p + 1, p + strlen(point), strlen(p + strlen(point)) + 1);
-    }
-    if (strpbrk(tmp, ".e") == NULL)
-        strcat(tmp, ".0");      /* keep it a real when read back */
-    w_append(w, tmp, strlen(tmp));
 }
 
 void json_put_real(json_writer *w, double d)
@@ -2568,12 +2659,8 @@ int json_writer_to_file(json_writer *w, const char *path)
     return fclose(fp) == 0 ? 0 : -1;
 }
 
-/* ------------------------------------------------------------------------
- * The powers of ten
- *
- * This is data, described where pow10_bits is declared. Each line holds two
- * powers, and ends with the exponent of the first.
- * --------------------------------------------------------------------- */
+/* The powers of ten, described where pow10_bits is declared: data, two to
+ * a line, with the exponent of the first at the end of the line. */
 
 static const uint64_t pow10_bits[POW10_LAST - POW10_FIRST + 1][2] = {
     {0xeef453d6923bd65a, 0x113faa2906a13b3f}, {0x9558b4661b6565f8, 0x4ac7ca59a424c507},     /* -342 */
