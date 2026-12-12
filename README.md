@@ -4,7 +4,7 @@ A small JSON library for C with a clean, elegant API and high performance in ord
 
 Reading parses a text into an immutable tree of values and returns its root. Every value and every string belongs to the root and is released by a single `json_free()`. Writing goes through a `json_writer` that emits text directly, without building a tree first.
 
-The API is in the style of jansson, with every name starting with `json_`. Ordinary use is the messages a server exchanges: on those it is about twenty times faster than jansson and about as fast as yyjson: a small message is parsed with a single allocation instead of one per value, and a message is written without building a tree at all. On large files yyjson, which is more than five times the size, is still 1.2 to 2 times faster.
+The API is in the style of jansson, with every name starting with `json_`. Ordinary use is the messages a server exchanges: on those it is fifteen to twenty times faster than jansson and about as fast as yyjson: a small message is parsed with a single allocation instead of one per value, and a message is written without building a tree at all. On large files yyjson, which is more than five times the size, is still faster, by up to 2.5 times.
 
 The parser is strict. It accepts RFC 8259 JSON in UTF-8 and nothing else.
 
@@ -178,7 +178,7 @@ A failed parse returns NULL and fills in the `json_err` it was given: `code`, th
 
 **Large objects.** The index of an object with more than 64 keys is a hash table that the parser puts behind its members. It takes 6 to 12 bytes for each key, and about a third more time to parse such an object. The hash is no secret: when the keys of an object are chosen to fall on the same slot, the parser leaves the index out and the object is searched key by key, so such a text costs no more than it did without the index.
 
-**Build-time options.** `JSON_MAX_DEPTH` changes the nesting limit (64 by default). It sizes `json_writer`, so define it for the whole project. `JSON_MALLOC`, `JSON_REALLOC` and `JSON_FREE` replace the allocator; define them when compiling `hijson.c`. `JSON_INDEX_MIN` is the number of keys above which an object gets its index (64 by default); it is also defined when compiling `hijson.c`. So is `JSON_PLAIN_C`, which leaves out what is not C99: with gcc and clang the library uses a few builtins of the compiler, its integers of 128 bits, and SSE2 on x86, to look at several bytes at once. Other compilers get the plain code without asking. The results are the same either way.
+**Build-time options.** `JSON_MAX_DEPTH` changes the nesting limit (64 by default). It sizes `json_writer`, so define it for the whole project. `JSON_MALLOC`, `JSON_REALLOC` and `JSON_FREE` replace the allocator; define all three when compiling `hijson.c`. `JSON_INDEX_MIN` is the number of keys above which an object gets its index (64 by default); it is also defined when compiling `hijson.c`. So is `JSON_PLAIN_C`, which leaves out what is not C99: with gcc and clang the library uses a few builtins of the compiler, its integers of 128 bits, and SSE2 on x86, to look at several bytes at once. Other compilers get the plain code without asking. The results are the same either way.
 
 **Keys with `\u0000`.** `json_obj_key()` returns a C string, so a key that contains `\u0000` appears cut at that point. Looking such a key up with `json_obj_getn()` and writing it back with `json_put_val()` both work.
 

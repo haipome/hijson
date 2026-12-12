@@ -2353,6 +2353,9 @@ static void test_files(void)
     CHECK(json_writer_to_file(w, path) == 0);
     errno = 0;
     CHECK(json_writer_to_file(w, "/nonexistent-dir/x.json") == -1 && errno != 0);
+    errno = 0;
+    CHECK(json_writer_to_file(w, NULL) == -1 && errno == EINVAL);
+    CHECK(json_writer_error(w) == JSON_OK);
     CHECK(json_writer_error(w) == JSON_OK);         /* the text is not at fault */
     CHECK(json_writer_to_file(w, path) == 0);       /* and can be written elsewhere */
 

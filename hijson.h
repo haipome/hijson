@@ -12,8 +12,8 @@
  *   JSON_MAX_DEPTH                          max nesting depth, default 64.
  *                                           It sizes json_writer, so define
  *                                           it for the whole project.
- *   JSON_MALLOC / JSON_REALLOC / JSON_FREE  custom allocator, define them
- *                                           when compiling hijson.c.
+ *   JSON_MALLOC / JSON_REALLOC / JSON_FREE  custom allocator, define all
+ *                                           three when compiling hijson.c.
  *   JSON_INDEX_MIN                          objects with more keys than this
  *                                           get an index, default 64. Also
  *                                           for hijson.c only.
@@ -59,8 +59,8 @@ enum {
     JSON_ERR_NUMBER,    /* number too large for a double, or NaN/Infinity
                            given to the writer */
     JSON_ERR_USAGE,     /* writer calls in an invalid order; json_parse()
-                           given NULL for a text, or json_parse_inplace()
-                           a buffer without its NUL */
+                           given NULL for a text that has a length, or
+                           json_parse_inplace() a buffer without its NUL */
     JSON_ERR_NOSPACE    /* writer: the text does not fit in the buffer given
                            to json_writer_init_buf() */
 };
@@ -231,7 +231,8 @@ static inline bool json_get_bool(const json_val *v)
     return json_is_bool(v) && v->u.u != 0;
 }
 
-/* 0 unless json_is_int(). */
+/* 0 unless json_is_int(). An integer has no negative zero: -0 is 0, and
+ * is written back as 0, where -0.0 is a real and keeps its sign. */
 static inline int64_t json_get_int(const json_val *v)
 {
     if (!json_is_int(v))
@@ -286,7 +287,9 @@ static inline const json_val *json_arr_get(const json_val *arr, size_t idx)
  * duplicated. A lookup compares the keys one by one, which is the fastest
  * way for the objects of ordinary messages; one with more than 64 keys was
  * given an index by the parser, and a lookup in it takes the same time
- * whatever its size. json_obj_key() returns a C string: a key that contains
+ * whatever its size. The parser gives the index up when the keys were made
+ * to hash alike, which ordinary keys do not: lookups then compare the keys
+ * one by one, as they do in a small object. json_obj_key() returns a C string: a key that contains
  * \u0000 appears cut at that point. */
 static inline size_t json_obj_size(const json_val *obj)
 {
@@ -338,8 +341,8 @@ static inline const json_val *json_obj_val(const json_val *obj, size_t idx)
  * A member of an object, or an item of an array, read and checked in one
  * call. Each of these returns 0 and stores the value in `*out` when the
  * member or item is there and has the type asked for, as json_get_xxx()
- * understands it: the _real functions take any number, the _str functions
- * also the text of a raw number. Otherwise it returns -1 and leaves `*out`
+ * understands it: the _real functions take any number that was converted,
+ * the _str functions also the text of one kept by JSON_PARSE_NUM_RAW. Otherwise it returns -1 and leaves `*out`
  * as it was, so that a default can be put there first:
  *
  *     if (json_obj_get_str(params, "market", &market) < 0)    // required

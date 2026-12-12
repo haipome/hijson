@@ -111,6 +111,33 @@ static void test_same_hash(void)
     free(many);
 }
 
+/* A key that comes many times takes one slot, the first one's. Entered
+ * every time, these would use up the steps a table may take to build, and
+ * the object would be left without its index. */
+static void test_repeated_keys(void)
+{
+    enum { DISTINCT = 200, REPEATS = 3000 };
+    char *text = malloc((DISTINCT + REPEATS) * 16 + 3);
+    size_t len = 0, i, wrong = 0;
+    json_val *root;
+    char key[16];
+
+    text[len++] = '{';
+    for (i = 0; i < DISTINCT + REPEATS; i++)    /* k0 to k199, then k7 and k150 in turn */
+        len += (size_t)sprintf(text + len, "%s\"k%zu\":%zu", i ? "," : "",
+                               i < DISTINCT ? i : i % 2 ? 7 : (size_t)150, i);
+    text[len++] = '}';
+    root = json_parse(text, len, 0, NULL);
+    CHECK(root != NULL && (root->tag & JSON_TAG_INDEX) && json_obj_size(root) == DISTINCT + REPEATS);
+    for (i = 0; i < DISTINCT; i++) {
+        sprintf(key, "k%zu", i);
+        wrong += json_obj_get(root, key) != json_obj_val(root, i);
+    }
+    CHECK(wrong == 0 && json_obj_get(root, "k200") == NULL);
+    json_free(root);
+    free(text);
+}
+
 /* word_has_special() against the table: every byte value at every place
  * among plain bytes, two of them together, and words of any bytes. */
 static void test_words(void)
@@ -341,11 +368,11 @@ int main(void)
     CHECK((root->tag & JSON_TAG_INDEX) && lookups_right(root, keys, MANY));
     json_free(root);
 
-    /* a key that comes too often counts like keys that share a slot */
+    /* a key that comes again and again takes one slot: it costs nothing */
     for (i = 0; i < MANY; i++)
         strcpy(keys[i], "same");
     root = object_of(keys, MANY);
-    CHECK(!(root->tag & JSON_TAG_INDEX) && json_obj_size(root) == MANY);
+    CHECK((root->tag & JSON_TAG_INDEX) && json_obj_size(root) == MANY);
     CHECK(json_obj_get(root, "same") == json_obj_val(root, 0) && json_obj_get(root, "sam") == NULL);
     json_free(root);
 
@@ -384,6 +411,7 @@ int main(void)
     }
 
     test_same_hash();
+    test_repeated_keys();
     test_words();
     test_utf8_len();
     test_pow10_table();

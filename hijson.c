@@ -12,6 +12,9 @@
 #include <stdlib.h>
 #include <string.h>
 
+#if defined(JSON_MALLOC) != defined(JSON_REALLOC) || defined(JSON_MALLOC) != defined(JSON_FREE)
+#error "define JSON_MALLOC, JSON_REALLOC and JSON_FREE together, or none of them"
+#endif
 #ifndef JSON_MALLOC
 #define JSON_MALLOC  malloc
 #define JSON_REALLOC realloc
@@ -1141,10 +1144,18 @@ static bool index_build(json_val *kids, size_t pairs)
         uint32_t hash = hash_key(key->u.str, len_of(key));
 
         for (at = hash & mask; slots[at] != 0; at = (at + 1) & mask) {
+            const json_val *old = &kids[(size_t)((slots[at] & mask) - 1) * 2];
+
+            /* The same key again: the first one stays, as a search finds
+             * it. Entered again, n of them would take n * n / 2 steps. */
+            if (((slots[at] ^ hash) & ~(uint32_t)mask) == 0 && len_of(old) == len_of(key) &&
+                memcmp(old->u.str, key->u.str, len_of(key)) == 0)
+                break;
             if (steps-- == 0)
                 return false;
         }
-        slots[at] = (hash & ~(uint32_t)mask) | (uint32_t)(i + 1);
+        if (slots[at] == 0)
+            slots[at] = (hash & ~(uint32_t)mask) | (uint32_t)(i + 1);
     }
     return true;
 }
@@ -2645,8 +2656,12 @@ int json_writer_to_file(json_writer *w, const char *path)
     FILE *fp;
     int saved;
 
-    if (text == NULL || path == NULL)
+    if (text == NULL)
         return -1;
+    if (path == NULL) {
+        errno = EINVAL;
+        return -1;
+    }
     fp = fopen(path, "wb");
     if (fp == NULL)
         return -1;
