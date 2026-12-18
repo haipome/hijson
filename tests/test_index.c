@@ -111,9 +111,9 @@ static void test_same_hash(void)
     free(many);
 }
 
-/* A key that comes many times takes one slot, the first one's. Entered
- * every time, these would use up the steps a table may take to build, and
- * the object would be left without its index. */
+/* A key that comes many times takes one slot, which the last of them ends
+ * up with. Entered every time, these would use up the steps a table may
+ * take to build, and the object would be left without its index. */
 static void test_repeated_keys(void)
 {
     enum { DISTINCT = 200, REPEATS = 3000 };
@@ -130,8 +130,11 @@ static void test_repeated_keys(void)
     root = json_parse(text, len, 0, NULL);
     CHECK(root != NULL && (root->tag & JSON_TAG_INDEX) && json_obj_size(root) == DISTINCT + REPEATS);
     for (i = 0; i < DISTINCT; i++) {
+        /* k7 last comes at the last place, which is odd, and k150 before it */
+        size_t last = i == 7 ? DISTINCT + REPEATS - 1 : i == 150 ? DISTINCT + REPEATS - 2 : i;
+
         sprintf(key, "k%zu", i);
-        wrong += json_obj_get(root, key) != json_obj_val(root, i);
+        wrong += json_obj_get(root, key) != json_obj_val(root, last);
     }
     CHECK(wrong == 0 && json_obj_get(root, "k200") == NULL);
     json_free(root);
@@ -373,7 +376,7 @@ int main(void)
         strcpy(keys[i], "same");
     root = object_of(keys, MANY);
     CHECK((root->tag & JSON_TAG_INDEX) && json_obj_size(root) == MANY);
-    CHECK(json_obj_get(root, "same") == json_obj_val(root, 0) && json_obj_get(root, "sam") == NULL);
+    CHECK(json_obj_get(root, "same") == json_obj_val(root, MANY - 1) && json_obj_get(root, "sam") == NULL);
     json_free(root);
 
     /* keys as programs name them must never be taken for an attack: every

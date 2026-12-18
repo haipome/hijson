@@ -1074,8 +1074,8 @@ invalid:
  * of the key has there: a lookup passes over nearly every key that is not
  * its own without looking at the key.
  * A key takes the first free slot from the one its hash names. A key that
- * comes a second time ends up behind the first, which is therefore the one
- * a lookup meets, as in a small object.
+ * comes a second time takes over the slot of the first, so that a lookup
+ * meets the last of them, as in a small object.
  *
  * The hash is no secret, so a text can be made of keys that all want the
  * same slot. Building the table gives up once the keys have cost more
@@ -1146,16 +1146,15 @@ static bool index_build(json_val *kids, size_t pairs)
         for (at = hash & mask; slots[at] != 0; at = (at + 1) & mask) {
             const json_val *old = &kids[(size_t)((slots[at] & mask) - 1) * 2];
 
-            /* The same key again: the first one stays, as a search finds
-             * it. Entered again, n of them would take n * n / 2 steps. */
+            /* The same key again: it takes the slot over, as the later one
+             * wins. Entered after it, n of them would take n * n / 2 steps. */
             if (((slots[at] ^ hash) & ~(uint32_t)mask) == 0 && len_of(old) == len_of(key) &&
                 memcmp(old->u.str, key->u.str, len_of(key)) == 0)
                 break;
             if (steps-- == 0)
                 return false;
         }
-        if (slots[at] == 0)
-            slots[at] = (hash & ~(uint32_t)mask) | (uint32_t)(i + 1);
+        slots[at] = (hash & ~(uint32_t)mask) | (uint32_t)(i + 1);
     }
     return true;
 }

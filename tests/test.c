@@ -367,7 +367,8 @@ static void test_containers(void)
                 "\"nested\": {\"deep\": {\"x\": -1}}, \"\": 0, \"id\": 99}");
     root = doc;
     CHECK(json_obj_size(root) == 6);
-    CHECK(json_get_int(json_obj_get(root, "id")) == 42);    /* first duplicate wins */
+    CHECK(json_get_int(json_obj_get(root, "id")) == 99);    /* the last duplicate wins */
+    CHECK(json_get_int(json_obj_val(root, 0)) == 42);       /* and the first is still there */
     CHECK_STR(json_get_str(json_obj_get(root, "name")), "hijson");
     CHECK(json_get_len(json_obj_get(root, "name")) == 6);
     CHECK(json_get_int(json_obj_get(json_obj_get(json_obj_get(root, "nested"), "deep"), "x")) ==
@@ -446,9 +447,9 @@ static void test_containers(void)
 /* json_obj_get_xxx() looks a member up, checks its type and stores it. */
 static void test_obj_getters(void)
 {
-    json_val *doc = parse("{\"t\":true,\"f\":false,\"i\":-5,\"u\":18446744073709551615,\"r\":1.5,"
+    json_val *doc = parse("{\"t\":true,\"f\":false,\"i\":99,\"u\":18446744073709551615,\"r\":1.5,"
                           "\"s\":\"text\",\"z\":0,\"e\":\"\",\"n\":null,\"a\":[1],\"o\":{\"i\":7},"
-                          "\"i\":99}");
+                          "\"i\":-5}");
     const json_val *root = doc;
     bool b = false;
     int64_t i = 0;
@@ -459,7 +460,7 @@ static void test_obj_getters(void)
     /* there, and of the type asked for */
     CHECK(json_obj_get_bool(root, "t", &b) == 0 && b);
     CHECK(json_obj_get_bool(root, "f", &b) == 0 && !b);
-    CHECK(json_obj_get_int(root, "i", &i) == 0 && i == -5);      /* the first of the two */
+    CHECK(json_obj_get_int(root, "i", &i) == 0 && i == -5);      /* the last of the two */
     CHECK(json_obj_get_uint(root, "u", &u) == 0 && u == UINT64_MAX);
     CHECK(json_obj_get_real(root, "r", &d) == 0 && d == 1.5);
     CHECK(json_obj_get_real(root, "i", &d) == 0 && d == -5.0);   /* any number is a real */
@@ -2789,7 +2790,7 @@ static void test_large_objects(void)
         free(buf);
     }
 
-    /* of two equal keys the first one is found, wherever the second one is */
+    /* of two equal keys the last one is found, wherever the first one is */
     json_writer_reset(w);
     json_begin_obj(w);
     for (i = 0; i < 200; i++) {
@@ -2803,12 +2804,15 @@ static void test_large_objects(void)
     CHECK(json_obj_size(doc) == 202);
     wrong = 0;
     for (i = 0; i < 150; i++) {
+        size_t last = i < 50 ? i + 150 : i;
+
         sprintf(key, "k%zu", i);
         v = json_obj_get(doc, key);
-        wrong += v != json_obj_val(doc, i) || json_get_uint(v) != i;
+        wrong += v != json_obj_val(doc, last) || json_get_uint(v) != last;
     }
     CHECK(wrong == 0);
-    CHECK(json_obj_get_str(doc, "", &str) == 0 && strcmp(str, "empty") == 0);
+    CHECK_STR(json_get_str(json_obj_get(doc, "")), "again");
+    CHECK(json_obj_get_str(doc, "", &str) == 0 && strcmp(str, "again") == 0);
     json_free(doc);
 
     /* one key, many times */
@@ -2818,7 +2822,7 @@ static void test_large_objects(void)
         json_add_uint(w, "same", i + 1);
     json_end_obj(w);
     doc = parse(text_of(w));
-    CHECK(json_obj_size(doc) == 300 && json_obj_get(doc, "same") == json_obj_val(doc, 0));
+    CHECK(json_obj_size(doc) == 300 && json_obj_get(doc, "same") == json_obj_val(doc, 299));
     CHECK(json_obj_get(doc, "sam") == NULL && json_obj_get(doc, "same!") == NULL);
     json_free(doc);
 

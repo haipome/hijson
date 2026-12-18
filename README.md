@@ -40,7 +40,7 @@ json_free(root);        /* `name` and `tag` are gone with it */
 - **The root owns everything.** `json_parse()` returns the only pointer that is not `const`, and `json_free()` takes only that one, so the compiler warns when a value from inside the tree is passed to it. There is no reference counting: every value and string lives until `json_free(root)`, and what has to outlive it must be copied.
 - **Arrays are indexed in O(1)** with `json_arr_size()` and `json_arr_get()`.
 - **The loops evaluate the array or object once**, so it can be a lookup, as with `tags` above.
-- **Objects keep the order of their keys.** When a key appears twice, `json_obj_get()` returns the first one. `json_obj_key()` and `json_obj_val()` reach a pair by position, and `json_obj_foreach` walks all of them.
+- **Objects keep the order of their keys.** When a key appears twice, `json_obj_get()` returns the last one, as JavaScript, Python, Go and jansson do. The others are still there: `json_obj_foreach` meets every pair, and `json_put_val()` writes them all. `json_obj_key()` and `json_obj_val()` reach a pair by position, and `json_obj_foreach` walks all of them.
 - **A lookup compares the keys one by one** in an object of up to 64 keys, which is the fastest way for the objects of ordinary messages. A larger object is given an index when it is parsed, and a lookup in it takes about the same time whatever its size.
 - **Strings are NUL-terminated UTF-8.** `json_get_len()` gives the length in bytes, which is needed for a string that contains `\u0000`.
 - **`json_parse()` copies the text.** `json_parse_inplace()` parses a buffer in place instead and saves the copy. It modifies the buffer, which from then on belongs to the values: until `json_free()` it has to stay where it is and must not be changed. It also has to end with a NUL that `len` does not count: `data[len] == '\0'`.
@@ -256,12 +256,12 @@ make bench                              # timings, see Performance
 make compare YYJSON=<dir>               # the same next to jansson and yyjson
 ```
 
-- The unit tests cover every function, 1631 checks in all. They run a second time with an index on every object, however small, and a third time with `JSON_PLAIN_C`. Reals are also read and written under two locales that `make test` builds for the purpose: one with a decimal comma, one whose decimal point is two bytes long.
+- The unit tests cover every function, 1635 checks in all. They run a second time with an index on every object, however small, and a third time with `JSON_PLAIN_C`. Reals are also read and written under two locales that `make test` builds for the purpose: one with a decimal comma, one whose decimal point is two bytes long.
 - `tests/test_index.c` reaches inside `hijson.c` for what cannot be seen from outside: which objects have an index, that keys made to collide lose it and are still found, that the test the writer makes on eight bytes of a string at a time agrees with the one made byte by byte, that the quick check of a UTF-8 character of two or three bytes agrees with the full one, that every row of the table of powers of ten is what it is said to be, and that reals are read as `strtod()` reads them.
 - Reals were also checked outside `make test`: reading against the expected bits of the 5.3 million numbers of [parse-number-fxx-test-data](https://github.com/nigeltao/parse-number-fxx-test-data) and against `strtod()` on 30 million generated texts; writing on 6 million doubles of every kind, which all read back the same and are as short as `printf()` can find.
 - The out-of-memory tests fail each allocation of the parser and of the writer in turn, and check that the error is reported and nothing leaks.
 - Of [JSONTestSuite](https://github.com/nst/JSONTestSuite), all 95 files that must be accepted are accepted and all 188 that must be rejected are rejected.
-- `tests/fuzz.c` checks that the three ways to parse agree, that whatever was parsed can be written and parses back to the same text, that writing it in one call gives the same text as writing it one value at a time and as writing its members with `json_add_xxx()`, and that looking a key up gives the first member with that key, with an index or without. It works with libFuzzer, and has a mutator of its own for when libFuzzer is not available.
+- `tests/fuzz.c` checks that the three ways to parse agree, that whatever was parsed can be written and parses back to the same text, that writing it in one call gives the same text as writing it one value at a time and as writing its members with `json_add_xxx()`, and that looking a key up gives the last member with that key, with an index or without. It works with libFuzzer, and has a mutator of its own for when libFuzzer is not available.
 
 ## License
 

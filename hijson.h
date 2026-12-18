@@ -283,14 +283,15 @@ static inline const json_val *json_arr_get(const json_val *arr, size_t idx)
     return idx < json_arr_size(arr) ? &arr->u.kids[idx] : NULL;
 }
 
-/* Objects. Key order is preserved, and the first match wins when a key is
- * duplicated. A lookup compares the keys one by one, which is the fastest
- * way for the objects of ordinary messages; one with more than 64 keys was
- * given an index by the parser, and a lookup in it takes the same time
- * whatever its size. The parser gives the index up when the keys were made
- * to hash alike, which ordinary keys do not: lookups then compare the keys
- * one by one, as they do in a small object. json_obj_key() returns a C string: a key that contains
- * \u0000 appears cut at that point. */
+/* Objects. Key order is preserved, and the last match wins when a key is
+ * duplicated, as in JavaScript, Python, Go and jansson. A lookup compares
+ * the keys one by one, from the last, which is the fastest way for the
+ * objects of ordinary messages; one with more than 64 keys was given an
+ * index by the parser, and a lookup in it takes the same time whatever its
+ * size. The parser gives the index up when the keys were made to hash
+ * alike, which ordinary keys do not: lookups then compare the keys one by
+ * one, as they do in a small object. json_obj_key() returns a C string: a
+ * key that contains \u0000 appears cut at that point. */
 static inline size_t json_obj_size(const json_val *obj)
 {
     return json_is_obj(obj) ? (size_t)(obj->tag >> JSON_TAG_LEN_SHIFT) : 0;
@@ -310,7 +311,9 @@ static inline const json_val *json_obj_getn(const json_val *obj, const char *key
         return NULL;
     if (obj->tag & JSON_TAG_INDEX)
         return json_obj_index_get_(obj, key, len);
-    for (kv = obj->u.kids; n > 0; n--, kv += 2) {
+    /* from the last pair back, so that of two equal keys the later wins */
+    for (kv = obj->u.kids + 2 * n; n > 0; n--) {
+        kv -= 2;
         if ((size_t)(kv->tag >> JSON_TAG_LEN_SHIFT) != len)
             continue;
         /* Keys of one length are common, as in "bid_1" to "bid_9". Their two
