@@ -10,13 +10,14 @@ SAN    ?= -fsanitize=address,undefined -fno-sanitize-recover=all
 .PHONY: test example bench compare conformance fuzz clean
 
 # Unit tests; the same with an index on every object, and with nothing but
-# plain C in the library (see hijson.c for both); the index from the inside;
-# and out-of-memory tests.
-test: build/test build/test_indexed build/test_plain build/test_index build/test_oom build/locale
+# plain C in the library (see hijson.c for both); the index and the scans
+# of strings from the inside, with SIMD and without; and out-of-memory tests.
+test: build/test build/test_indexed build/test_plain build/test_index build/test_index_plain build/test_oom build/locale
 	LOCPATH=$(CURDIR)/build/locale ./build/test
 	LOCPATH=$(CURDIR)/build/locale ./build/test_indexed
 	LOCPATH=$(CURDIR)/build/locale ./build/test_plain
 	./build/test_index
+	./build/test_index_plain
 	./build/test_oom
 
 # A tour of the API, see example/example.c.
@@ -89,6 +90,10 @@ build/test_plain: hijson.c hijson.h tests/test.c
 build/test_index: hijson.c hijson.h tests/test_index.c
 	@mkdir -p build
 	$(CC) $(CFLAGS) $(SAN) -I. tests/test_index.c -o $@
+
+build/test_index_plain: hijson.c hijson.h tests/test_index.c
+	@mkdir -p build
+	$(CC) $(CFLAGS) $(SAN) -DJSON_PLAIN_C -I. tests/test_index.c -o $@
 
 build/test_oom: hijson.c hijson.h tests/test_oom.c
 	@mkdir -p build

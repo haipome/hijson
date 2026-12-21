@@ -277,9 +277,20 @@ JSON_INLINE unsigned first_marked(uint64_t marks)
 #endif
 
 /* The first byte from `p` on that special[] marks, or `end`. Unlike
- * scan_plain() this stops at `end`, for text that need not end with a NUL. */
+ * scan_plain() this stops at `end`, for text that need not end with a NUL.
+ * Escapes often come close together: the first few bytes are looked at one
+ * by one, which costs less than a look at sixteen when one of them is it. */
+#ifndef FIND_SPECIAL_FIRST
+#define FIND_SPECIAL_FIRST 2
+#endif
 JSON_INLINE const char *find_special(const char *p, const char *end)
 {
+    const char *first = end - p > FIND_SPECIAL_FIRST ? p + FIND_SPECIAL_FIRST : end;
+
+    for (; p < first; p++) {
+        if (special[(unsigned char)*p])
+            return p;
+    }
 #ifdef SIMD
     for (; end - p >= 16; p += 16) {
         uint64_t marks = special_marks(p);
@@ -744,6 +755,42 @@ JSON_INLINE const char *utf8_run(const char *p, const char *end)
     return p;
 }
 
+/*
+ * When to try utf8_run() in a string. A look at sixteen bytes pays only
+ * where the string goes on: most strings outside ASCII are a few words, and
+ * in some text a quote, an escape or a control character comes every few
+ * characters, which stops the look at once. So it is tried only once a
+ * string has gone on for sixteen bytes, and then again sixteen bytes after
+ * the last try; each try that gets nowhere doubles the wait, up to 512
+ * bytes, and one that gets on brings it back to sixteen.
+ */
+typedef struct utf8_pace {
+    const char *next;   /* where the next try may be made */
+    size_t      wait;
+} utf8_pace;
+
+JSON_INLINE void utf8_pace_init(utf8_pace *pace, const char *start)
+{
+    pace->next = start + 16;
+    pace->wait = 16;
+}
+
+/* utf8_run() from `p` if it is time to try, or `p`. */
+JSON_INLINE const char *utf8_run_paced(utf8_pace *pace, const char *p, const char *end)
+{
+    const char *q;
+
+    if (p < pace->next)
+        return p;
+    q = utf8_run(p, end);
+    if (q != p)
+        pace->wait = 16;
+    else if (pace->wait < 512)
+        pace->wait *= 2;
+    pace->next = q + pace->wait;
+    return q;
+}
+
 /* Encode `cp` as UTF-8 at `d`. Returns the number of bytes written. */
 static int utf8_encode(char *d, uint32_t cp)
 {
@@ -1048,6 +1095,9 @@ JSON_NOINLINE
 static char *parse_string_slow(parser *ps, char *start, char *p, json_val *out)
 {
     char *d = NULL;     /* write position, set by the first escape */
+    utf8_pace pace;
+
+    utf8_pace_init(&pace, start);
 
     for (;;) {
         char *run = p;  /* a stretch of text that is kept as it is */
@@ -1059,8 +1109,10 @@ static char *parse_string_slow(parser *ps, char *start, char *p, json_val *out)
             p = scan_plain(p, ps->end);
             if ((unsigned char)*p < 0x80)
                 break;
-            p = (char *)utf8_run(p, ps->end);
             while ((unsigned char)*p >= 0x80) {
+                p = (char *)utf8_run_paced(&pace, p, ps->end);
+                if ((unsigned char)*p < 0x80)
+                    break;
                 n = utf8_len(p, ps->end);
                 if (n == 0) {
                     fail_at(ps, p, JSON_ERR_UTF8, "invalid UTF-8");
@@ -2017,7 +2069,9 @@ static void w_string_slow(json_writer *w, const char *s, size_t n, size_t plain)
     const char *end = s + n;
     const char *p = s + plain;
     const char *run = s;    /* start of the bytes that can be copied as they are */
+    utf8_pace pace;
 
+    utf8_pace_init(&pace, s);
     w_putc(w, '"');
     for (;;) {
         unsigned char c;
@@ -2031,18 +2085,19 @@ static void w_string_slow(json_writer *w, const char *s, size_t n, size_t plain)
         c = (unsigned char)*p;
         if (c >= 0x80) {
             if (!(w->flags & JSON_WRITE_ESCAPE_UNICODE)) {
-                const char *valid = utf8_run(p, end);
-
-                if (valid != p) {
-                    p = valid;  /* stays part of the run */
-                    continue;
-                }
-                k = utf8_len(p, end);
-                if (k == 0) {
-                    w_fail(w, JSON_ERR_UTF8);
-                    return;
-                }
-                p += k;     /* stays part of the run */
+                /* the characters outside ASCII that follow stay part of
+                 * the run: checked one by one, or sixteen bytes at a time */
+                do {
+                    p = utf8_run_paced(&pace, p, end);
+                    if (p == end || (unsigned char)*p < 0x80)
+                        break;
+                    k = utf8_len(p, end);
+                    if (k == 0) {
+                        w_fail(w, JSON_ERR_UTF8);
+                        return;
+                    }
+                    p += k;
+                } while (p < end && (unsigned char)*p >= 0x80);
                 continue;
             }
             k = utf8_decode(p, end, &cp);

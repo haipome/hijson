@@ -321,7 +321,12 @@ static void test_utf8_run(void)
         memset(buf, 'a', 64);
         memcpy(buf + 60 + i, "\xf0\x9f\x98\x80", 4);
         q = utf8_run(buf, buf + 64);
-        wrong += !whole_and_plain(buf, q) || q != buf + (i == 0 ? 64 : 60 + i);
+        /* without SIMD, utf8_run() leaves it all to the check of one
+         * character at a time */
+        if (utf8_simd_ok_for_tests())
+            wrong += !whole_and_plain(buf, q) || q != buf + (i == 0 ? 64 : 60 + i);
+        else
+            wrong += q != buf;
     }
     CHECK(wrong == 0);
     CHECK(short_runs == 0);
