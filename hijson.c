@@ -224,33 +224,41 @@ JSON_INLINE bool is_digit(char c)
  * Sixteen bytes at a time. Each function returns a mask with a mark for
  * every byte that it looks for, the lowest for the first byte: one bit a
  * byte with SSE2, four with NEON, which has no instruction that gathers one
- * bit of each byte. first_marked() turns the lowest mark into the place of
- * its byte, 0 to 15.
+ * bit of each byte. The type `marks` is as wide as that needs: 32 bits with
+ * SSE2, where a wider one costs an instruction in every loop, 64 with NEON.
+ * first_marked() turns the lowest mark into the place of its byte, 0 to 15.
  */
 #ifdef SSE2
 #define MARK_BITS 0     /* log2 of the bits for a byte */
+typedef unsigned marks;     /* sixteen bits: a wider type costs an instruction */
 
 /* The bytes that special[] marks: '"', '\\' and those below 0x20 or
  * outside ASCII, which as signed bytes are all below a space. */
-JSON_INLINE uint64_t special_marks(const char *p)
+JSON_INLINE marks special_marks(const char *p)
 {
     __m128i v = _mm_loadu_si128((const __m128i *)(const void *)p);
     __m128i m = _mm_or_si128(_mm_or_si128(_mm_cmpeq_epi8(v, _mm_set1_epi8('"')),
                                           _mm_cmpeq_epi8(v, _mm_set1_epi8('\\'))),
                              _mm_cmplt_epi8(v, _mm_set1_epi8(' ')));
 
-    return (uint64_t)(unsigned)_mm_movemask_epi8(m);
+    return (unsigned)_mm_movemask_epi8(m);
 }
 
 /* The bytes that are not spaces. Only skip_ws_slow() needs it, with SSE2. */
-JSON_INLINE uint64_t other_than_space(const char *p)
+JSON_INLINE marks other_than_space(const char *p)
 {
     __m128i v = _mm_loadu_si128((const __m128i *)(const void *)p);
 
-    return (uint64_t)((unsigned)_mm_movemask_epi8(_mm_cmpeq_epi8(v, _mm_set1_epi8(' '))) ^ 0xffff);
+    return (unsigned)_mm_movemask_epi8(_mm_cmpeq_epi8(v, _mm_set1_epi8(' '))) ^ 0xffff;
+}
+
+JSON_INLINE unsigned first_marked(marks m)
+{
+    return (unsigned)__builtin_ctz(m);
 }
 #else
 #define MARK_BITS 2
+typedef uint64_t marks;     /* four bits a byte */
 
 /* A byte of all ones or all zeros for each byte, to four bits each: the
  * narrowing shift takes the high half of one byte and the low half of the
@@ -260,7 +268,7 @@ JSON_INLINE uint64_t neon_marks(uint8x16_t m)
     return vget_lane_u64(vreinterpret_u64_u8(vshrn_n_u16(vreinterpretq_u16_u8(m), 4)), 0);
 }
 
-JSON_INLINE uint64_t special_marks(const char *p)
+JSON_INLINE marks special_marks(const char *p)
 {
     uint8x16_t v = vld1q_u8((const uint8_t *)(const void *)p);
     uint8x16_t m = vorrq_u8(vorrq_u8(vceqq_u8(v, vdupq_n_u8('"')), vceqq_u8(v, vdupq_n_u8('\\'))),
@@ -268,12 +276,12 @@ JSON_INLINE uint64_t special_marks(const char *p)
 
     return neon_marks(m);
 }
-#endif
 
-JSON_INLINE unsigned first_marked(uint64_t marks)
+JSON_INLINE unsigned first_marked(marks m)
 {
-    return (unsigned)__builtin_ctzll(marks) >> MARK_BITS;
+    return (unsigned)__builtin_ctzll(m) >> MARK_BITS;
 }
+#endif
 #endif
 
 /* The first byte from `p` on that special[] marks, or `end`. Unlike
@@ -293,10 +301,10 @@ JSON_INLINE const char *find_special(const char *p, const char *end)
     }
 #ifdef SIMD
     for (; end - p >= 16; p += 16) {
-        uint64_t marks = special_marks(p);
+        marks found = special_marks(p);
 
-        if (marks != 0)
-            return p + first_marked(marks);
+        if (found != 0)
+            return p + first_marked(found);
     }
 #endif
     while (p < end && !special[(unsigned char)*p])
@@ -879,7 +887,7 @@ static char *skip_ws_slow(parser *ps, char *p)
          * with NEON: a mask takes longer to reach a register there, and with
          * the short runs of most texts the loop below is faster. */
         while (ps->end - p >= 16) {
-            uint64_t other = other_than_space(p);
+            marks other = other_than_space(p);
 
             if (other != 0) {
                 p += first_marked(other);
@@ -1000,10 +1008,10 @@ JSON_INLINE char *scan_plain(char *p, const char *end)
     p += 16;
 #ifdef SIMD
     for (; end - p >= 16; p += 16) {
-        uint64_t marks = special_marks(p);
+        marks found = special_marks(p);
 
-        if (marks != 0)
-            return p + first_marked(marks);
+        if (found != 0)
+            return p + first_marked(found);
     }
 #else
     for (; end - p >= 8; p += 8) {
@@ -2138,10 +2146,10 @@ static size_t copy_plain_long(char *d, const char *s, size_t n)
     size_t i;
 
     for (i = 0; n - i >= 16; i += 16) {
-        uint64_t marks = special_marks(s + i);
+        marks found = special_marks(s + i);
 
-        if (marks != 0)
-            return i + first_marked(marks);
+        if (found != 0)
+            return i + first_marked(found);
         memcpy(d + i, s + i, 16);
     }
     for (; i < n && !special[(unsigned char)s[i]]; i++)
