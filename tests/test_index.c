@@ -6,8 +6,10 @@
  * what happens with keys chosen to share one slot of the table. The parser
  * must then leave the index out, and every lookup must still be right.
  *
- * Also from the inside: the test on eight bytes of a string at a time must
- * say what the table says of each byte.
+ * Also from the inside: the tests on eight or sixteen bytes of a string at
+ * a time must say what the table says of each byte, and the check of UTF-8
+ * sixteen bytes at a time must pass nothing that the check of one
+ * character at a time refuses.
  */
 
 #include <stdio.h>
@@ -178,6 +180,151 @@ static void test_words(void)
     CHECK(!word_has_special(w));
     memcpy(&w, "\x7f~ !#[]{", 8);
     CHECK(!word_has_special(w));    /* the neighbours of what is special */
+}
+
+/* find_special() against the table: every byte value at every place of a
+ * block of sixteen, with plain bytes around it, and random text of every
+ * length from every start. */
+static void test_find_special(void)
+{
+    uint64_t state = 2463534242u;
+    unsigned char buf[80];
+    size_t at, len, start, i, wrong = 0;
+    unsigned c;
+
+    for (c = 0; c < 256; c++) {
+        for (at = 0; at < 40; at++) {
+            memset(buf, 'a', sizeof(buf));
+            buf[at] = (unsigned char)c;
+            wrong += find_special((const char *)buf, (const char *)buf + 40) !=
+                     (const char *)buf + (special[c] ? at : 40);
+        }
+    }
+    for (i = 0; i < 200000; i++) {
+        const unsigned char *want;
+
+        for (at = 0; at < sizeof(buf); at++) {
+            state ^= state << 13, state ^= state >> 7, state ^= state << 17;
+            buf[at] = state % 50 == 0 ? (unsigned char)(state >> 8) : (unsigned char)(' ' + 1 + (state >> 8) % 90);
+            if (buf[at] == '"' || buf[at] == '\\')
+                buf[at] = 'x';
+            if (state % 97 == 0)
+                buf[at] = "\"\\\x01\x80"[(state >> 16) % 4];
+        }
+        start = i % 17;
+        len = (i / 17) % (sizeof(buf) - start);
+        for (want = buf + start; want < buf + start + len && !special[*want]; want++)
+            ;
+        wrong += find_special((const char *)buf + start, (const char *)buf + start + len) !=
+                 (const char *)want;
+    }
+    CHECK(wrong == 0);
+}
+
+static bool utf8_simd_ok_for_tests(void)
+{
+#ifdef UTF8_SIMD
+    return utf8_simd_ok();
+#else
+    return false;
+#endif
+}
+
+/* Whether [p, q) is whole characters of valid UTF-8, with none of '"',
+ * '\\' and the control characters: checked one character at a time. */
+static bool whole_and_plain(const char *p, const char *q)
+{
+    while (p < q) {
+        unsigned char c = (unsigned char)*p;
+        int n;
+
+        if (c < 0x80) {
+            if (special[c])
+                return false;
+            p++;
+            continue;
+        }
+        n = utf8_decode(p, q, NULL);
+        if (n == 0)
+            return false;
+        p += n;
+    }
+    return p == q;
+}
+
+/* utf8_run() against the check of one character at a time: on valid text
+ * of every kind it goes on to near the end, and wherever the text is
+ * spoiled, by a byte that is wrong or cut short at any place, by a quote or
+ * a control character, it never passes the place. */
+static void test_utf8_run(void)
+{
+    static const char *const chars[] = {
+        "a", "Z", " ", "~", "\x7f", "\xc2\x80", "\xc3\xa9", "\xdf\xbf", "\xe0\xa0\x80", "\xe4\xb8\xad",
+        "\xed\x9f\xbf", "\xee\x80\x80", "\xef\xbf\xbf", "\xf0\x90\x80\x80", "\xf0\x9f\x98\x80",
+        "\xf4\x8f\xbf\xbf"
+    };
+    static const char *const spoilers[] = {
+        "\x80", "\xbf", "\xc0\x80", "\xc1\xbf", "\xc2", "\xe0\x80\x80", "\xe0\x9f\xbf", "\xed\xa0\x80",
+        "\xed\xbf\xbf", "\xe4\xb8", "\xf0\x80\x80\x80", "\xf0\x8f\xbf\xbf", "\xf4\x90\x80\x80",
+        "\xf5\x80\x80\x80", "\xff", "\xfe", "\xf0\x9f\x98", "\"", "\\\\", "\x01", "\x1f", "\x00"
+    };
+    uint64_t state = 88172645463325252u;
+    char buf[256];
+    size_t round, len, i, cut, wrong = 0, short_runs = 0;
+
+    for (round = 0; round < 60000; round++) {
+        const char *q;
+        size_t spoil_at;
+
+        /* valid text of 40 to 200 bytes */
+        len = 0;
+        while (len < 40 + round % 160) {
+            const char *c;
+
+            state ^= state << 13, state ^= state >> 7, state ^= state << 17;
+            c = chars[state % (round % 3 == 0 ? 5 : sizeof(chars) / sizeof(chars[0]))];
+            memcpy(buf + len, c, strlen(c));
+            len += strlen(c);
+        }
+        q = utf8_run(buf, buf + len);
+        wrong += !(q >= buf && q <= buf + len && whole_and_plain(buf, q));
+        if (utf8_simd_ok_for_tests() && q < buf + len - 16 - 3)
+            short_runs++;      /* it stopped early on valid text */
+
+        /* the same, spoiled at one place */
+        spoil_at = (size_t)(state >> 20) % len;
+        {
+            const char *sp = spoilers[(state >> 40) % (sizeof(spoilers) / sizeof(spoilers[0]))];
+            size_t splen = strlen(sp) ? strlen(sp) : 1;
+            char spoiled[300];
+
+            memcpy(spoiled, buf, spoil_at);
+            memcpy(spoiled + spoil_at, sp, splen);
+            memcpy(spoiled + spoil_at + splen, buf + spoil_at, len - spoil_at);
+            for (cut = 0; cut < 4; cut++) {
+                /* the run may begin only where a character begins */
+                const char *from = spoiled + cut;
+                const char *to = spoiled + len + splen;
+
+                if (cut > 0 && ((unsigned char)*from & 0xc0) == 0x80)
+                    continue;
+                if (from > spoiled + spoil_at)
+                    break;
+                q = utf8_run(from, to);
+                wrong += !(q >= from && q <= to && whole_and_plain(from, q));
+            }
+        }
+    }
+    for (i = 0; i < 4; i++) {   /* a character cut at the very end */
+        const char *q;
+
+        memset(buf, 'a', 64);
+        memcpy(buf + 60 + i, "\xf0\x9f\x98\x80", 4);
+        q = utf8_run(buf, buf + 64);
+        wrong += !whole_and_plain(buf, q) || q != buf + (i == 0 ? 64 : 60 + i);
+    }
+    CHECK(wrong == 0);
+    CHECK(short_runs == 0);
 }
 
 /* utf8_len() against utf8_decode(), which is tested from outside: every
@@ -413,6 +560,8 @@ int main(void)
     test_same_hash();
     test_repeated_keys();
     test_words();
+    test_find_special();
+    test_utf8_run();
     test_utf8_len();
     test_pow10_table();
     test_decimal_to_double();
