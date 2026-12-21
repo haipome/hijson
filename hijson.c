@@ -242,6 +242,7 @@ JSON_INLINE uint64_t special_marks(const char *p)
     return (uint64_t)(unsigned)_mm_movemask_epi8(m);
 }
 
+/* The bytes that are not spaces. Only skip_ws_slow() needs it, with SSE2. */
 JSON_INLINE uint64_t other_than_space(const char *p)
 {
     __m128i v = _mm_loadu_si128((const __m128i *)(const void *)p);
@@ -266,13 +267,6 @@ JSON_INLINE uint64_t special_marks(const char *p)
                             vcltq_s8(vreinterpretq_s8_u8(v), vdupq_n_s8(' ')));
 
     return neon_marks(m);
-}
-
-JSON_INLINE uint64_t other_than_space(const char *p)
-{
-    uint8x16_t v = vld1q_u8((const uint8_t *)(const void *)p);
-
-    return neon_marks(vmvnq_u8(vceqq_u8(v, vdupq_n_u8(' '))));
 }
 #endif
 
@@ -833,8 +827,10 @@ static bool fail_unexpected(parser *ps, char *pos, const char *msg)
 static char *skip_ws_slow(parser *ps, char *p)
 {
     for (;;) {
-#ifdef SIMD
-        /* indentation: the spaces among the next sixteen bytes, at once */
+#ifdef SSE2
+        /* indentation: the spaces among the next sixteen bytes, at once. Not
+         * with NEON: a mask takes longer to reach a register there, and with
+         * the short runs of most texts the loop below is faster. */
         while (ps->end - p >= 16) {
             uint64_t other = other_than_space(p);
 
