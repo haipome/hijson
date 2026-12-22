@@ -1,10 +1,10 @@
 # hijson
 
-A small JSON library for C with a clean, elegant API and high performance in ordinary use. It is one header and one source file, about 3,600 lines together, with no dependency other than the standard library.
+A small JSON library for C with a clean, elegant API and high performance in ordinary use. It is one header and one source file, about 4,000 lines together, with no dependency other than the standard library.
 
 Reading parses a text into an immutable tree of values and returns its root. Every value and every string belongs to the root and is released by a single `json_free()`. Writing goes through a `json_writer` that emits text directly, without building a tree first.
 
-The API is in the style of jansson, with every name starting with `json_`. Ordinary use is the messages a server exchanges: on those it is fifteen to twenty times faster than jansson and about as fast as yyjson: a small message is parsed with a single allocation instead of one per value, and a message is written without building a tree at all. On large files yyjson, which is more than five times the size, is still faster, by up to 2.5 times.
+The API is in the style of jansson, with every name starting with `json_`. Ordinary use is the messages a server exchanges: on those it is about twenty times faster than jansson and about as fast as yyjson: a small message is parsed with a single allocation instead of one per value, and a message is written without building a tree at all. On large files yyjson, which is more than five times the size, is still faster, by up to two times.
 
 The parser is strict. It accepts RFC 8259 JSON in UTF-8 and nothing else.
 
@@ -212,9 +212,9 @@ A server does three different things with JSON: it builds a message from fields,
 
 | | hijson | jansson | yyjson |
 |---|--------|---------|--------|
-| Build a reply of 250 bytes from fields | 185 | 3380 | 260 |
-| Parse a request of 239 bytes and read 6 fields | 210 | 4930 | 190 |
-| Parse 250 bytes, change one field, write them back | 425 | 7830 | 570 |
+| Build a reply of 250 bytes from fields | 137 | 2740 | 192 |
+| Parse a request of 239 bytes and read 6 fields | 152 | 3560 | 142 |
+| Parse 250 bytes, change one field, write them back | 305 | 5820 | 416 |
 
 `make bench` measures the hijson column; the messages are in `bench/bench.c`. For the first row jansson and yyjson build a tree and then write it. For the third, jansson changes the parsed tree, and yyjson copies the parsed document into one that can be changed.
 
@@ -222,10 +222,10 @@ For large texts, throughput in MB/s, as parse / write back. Parsing includes fre
 
 | File | hijson | jansson | yyjson |
 |------|--------|---------|--------|
-| twitter.json (mostly strings) | 1550 / 2440 | 61 / 161 | 2340 / 3230 |
-| citm_catalog.json (mostly structure) | 1780 / 1155 | 88 / 84 | 2320 / 2080 |
-| a list of 60,000 trades with short decimals | 690 / 500 | 29 / 110 | 845 / 705 |
-| canada.json (coordinates of 15 to 17 digits) | 630 / 395 | 33 / 110 | 820 / 770 |
+| twitter.json (mostly strings) | 2170 / 3740 | 85 / 181 | 3060 / 4030 |
+| citm_catalog.json (mostly structure) | 2210 / 1520 | 106 / 104 | 2940 / 2700 |
+| a list of 60,000 trades with short decimals | 925 / 760 | 35 / 141 | 925 / 835 |
+| canada.json (coordinates of 15 to 17 digits) | 790 / 505 | 43 / 134 | 1040 / 995 |
 
 `make bench FILES="a.json b.json"` measures hijson on files of your own.
 
@@ -233,7 +233,7 @@ Writing back is not the same work as building a text from fields. A parsed value
 
 Looking a key up takes 10 ns in an object of 8 keys, 17 ns with 32 keys and 27 ns with 64. Above that the index takes over: 12 ns with 128 keys, 12 ns with 1,024 and 21 ns with 16,384, where a search key by key would take thousands. The index costs a third more time when such an object is parsed, and earns it back from about ten lookups in the same object: parsing an object of 1,024 keys and looking up 64 of them takes 20 microseconds with the index and 53 without, looking up one takes 19 and 14.
 
-Measured in December 2026 with gcc 13 at `-O2` on one virtual machine (Xeon, 2.1 GHz, shared), taking the best run of each. jansson is its master branch of November 2026, which is 2.15.1 with later changes, and yyjson is 0.13.0. Results moved by about 15% between runs, so a difference smaller than that means nothing. `make compare` runs the three libraries side by side on your own machine.
+The two tables were measured in December 2026 with gcc 13 at `-O2` on one virtual machine (Xeon, 2.3 GHz, shared), taking the best of seven runs. jansson is its master branch of that month, which is 2.15.1 with later changes, and yyjson is 0.13.0. The messages moved by about 3% between runs and the large files by up to 25%, so a difference smaller than that means nothing. `make compare` runs the three libraries side by side on your own machine. For the large files glibc was told to keep the memory it is given back, with `MALLOC_TRIM_THRESHOLD_=1000000000 MALLOC_MMAP_THRESHOLD_=33554432` in the environment: otherwise it returns some of it to the system between passes, and the time to get it again can halve any of the figures. The times for looking a key up, above, and for a single real, below, are from earlier in the month and a somewhat slower machine.
 
 A real costs the same whatever its length: about 35 ns to read and as much to write, for 17 digits as for 5. Both are done with integers, by the algorithm of Eisel and Lemire for reading and by Schubfach for writing, and `strtod()` is asked only for the few numbers in a million that the first cannot settle. The powers of ten they need are a table of 10 KB at the end of `hijson.c`.
 
@@ -256,8 +256,8 @@ make bench                              # timings, see Performance
 make compare YYJSON=<dir>               # the same next to jansson and yyjson
 ```
 
-- The unit tests cover every function, 1631 checks in all. They run a second time with an index on every object, however small, and a third time with `JSON_PLAIN_C`. Reals are also read and written under two locales that `make test` builds for the purpose: one with a decimal comma, one whose decimal point is two bytes long.
-- `tests/test_index.c` reaches inside `hijson.c` for what cannot be seen from outside: which objects have an index, that keys made to collide lose it and are still found, that the tests on eight and on sixteen bytes of a string at a time agree with the one made byte by byte, that the check of UTF-8 sixteen bytes at a time passes nothing that the check of one character refuses, that the quick check of a UTF-8 character of two or three bytes agrees with the full one, that every row of the table of powers of ten is what it is said to be, and that reals are read as `strtod()` reads them.
+- The unit tests cover every function, 1636 checks in all. They run a second time with an index on every object, however small, and a third time with `JSON_PLAIN_C`. Reals are also read and written under two locales that `make test` builds for the purpose: one with a decimal comma, one whose decimal point is two bytes long.
+- `tests/test_index.c` reaches inside `hijson.c` for what cannot be seen from outside: which objects have an index, that keys made to collide lose it and are still found, that the tests on eight and on sixteen bytes of a string at a time agree with the one made byte by byte, that the check of UTF-8 sixteen bytes at a time passes nothing that the check of one character refuses, that the quick check of a UTF-8 character of two or three bytes agrees with the full one, that every row of the table of powers of ten is what it is said to be, and that reals are read as `strtod()` reads them. It runs twice, with the vector instructions and with `JSON_PLAIN_C`.
 - Reals were also checked outside `make test`: reading against the expected bits of the 5.3 million numbers of [parse-number-fxx-test-data](https://github.com/nigeltao/parse-number-fxx-test-data) and against `strtod()` on 30 million generated texts; writing on 6 million doubles of every kind, which all read back the same and are as short as `printf()` can find.
 - The out-of-memory tests fail each allocation of the parser and of the writer in turn, and check that the error is reported and nothing leaks.
 - Of [JSONTestSuite](https://github.com/nst/JSONTestSuite), all 95 files that must be accepted are accepted and all 188 that must be rejected are rejected.
