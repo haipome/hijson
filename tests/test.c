@@ -1983,6 +1983,29 @@ static void test_writer_strings(void)
     CHECK_PUT_STR("\xf4\x8f\xbf\xbf", esc, "\"\\udbff\\udfff\"");
     CHECK_PUT_STR("ascii\n", esc, "\"ascii\\n\"");
 
+    /* an empty string may come without an address, as an empty
+     * std::string_view does; a length without one is an error */
+    {
+        char buf[32];
+        json_writer w;
+
+        json_writer_init_buf(&w, buf, sizeof(buf), 0);
+        json_begin_obj(&w);
+        json_add_strn(&w, "a", NULL, 0);
+        json_put_key(&w, "b");
+        json_put_strn(&w, NULL, 0);
+        json_end_obj(&w);
+        CHECK_STR(text_of(&w), "{\"a\":\"\",\"b\":\"\"}");
+        json_writer_init(&w, esc);          /* the first thing to go in the buffer */
+        json_put_strn(&w, NULL, 0);
+        CHECK_STR(text_of(&w), "\"\"");
+        json_writer_reset(&w);
+        json_begin_obj(&w);
+        json_add_strn(&w, "a", NULL, 1);
+        CHECK(json_writer_error(&w) == JSON_ERR_USAGE);
+        json_writer_clear(&w);
+    }
+
     CHECK_PUT_STR("\xff", 0, "<error 4>");
     CHECK_PUT_STR("ab\xc3", 0, "<error 4>");
     CHECK_PUT_STR("\xed\xa0\x80", 0, "<error 4>");
@@ -2254,7 +2277,7 @@ static void test_writer_usage(void)
     USAGE_ERROR(json_end_obj(w));
     USAGE_ERROR((json_begin_arr(w), json_end_arr(w), json_end_arr(w)));
     USAGE_ERROR(json_put_str(w, NULL));
-    USAGE_ERROR(json_put_strn(w, NULL, 0));
+    USAGE_ERROR(json_put_strn(w, NULL, 1));
     USAGE_ERROR(json_put_raw(w, NULL, 3));
     USAGE_ERROR(json_put_raw(w, "", 0));
     USAGE_ERROR((json_begin_obj(w), json_put_key(w, NULL)));

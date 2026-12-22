@@ -564,7 +564,7 @@ void json_put_int(json_writer *w, int64_t n);
 void json_put_uint(json_writer *w, uint64_t n);
 void json_put_real(json_writer *w, double d);       /* the fewest digits that read back as d */
 void json_put_str(json_writer *w, const char *s);   /* valid UTF-8, not NULL */
-void json_put_strn(json_writer *w, const char *s, size_t len);
+void json_put_strn(json_writer *w, const char *s, size_t len);  /* `s` can be NULL if `len` is 0 */
 
 /* Append `len` bytes verbatim as one value, e.g. a decimal amount or an
  * already serialized fragment. The caller guarantees it is valid JSON. */

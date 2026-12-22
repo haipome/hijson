@@ -232,7 +232,6 @@ JSON_INLINE bool is_digit(char c)
  * first_marked() turns the lowest mark into the place of its byte, 0 to 15.
  */
 #ifdef JSON_SSE2
-#define JSON_MARK_BITS 0     /* log2 of the bits for a byte */
 typedef unsigned marks;     /* sixteen bits: a wider type costs an instruction */
 
 /* The bytes that special[] marks: '"', '\\' and those below 0x20 or
@@ -260,7 +259,6 @@ JSON_INLINE unsigned first_marked(marks m)
     return (unsigned)__builtin_ctz(m);
 }
 #else
-#define JSON_MARK_BITS 2
 typedef uint64_t marks;     /* four bits a byte */
 
 /* A byte of all ones or all zeros for each byte, to four bits each: the
@@ -282,21 +280,18 @@ JSON_INLINE marks special_marks(const char *p)
 
 JSON_INLINE unsigned first_marked(marks m)
 {
-    return (unsigned)__builtin_ctzll(m) >> JSON_MARK_BITS;
+    return (unsigned)__builtin_ctzll(m) >> 2;
 }
 #endif
 #endif
 
 /* The first byte from `p` on that special[] marks, or `end`. Unlike
  * scan_plain() this stops at `end`, for text that need not end with a NUL.
- * Escapes often come close together: the first few bytes are looked at one
+ * Escapes often come close together: the first two bytes are looked at one
  * by one, which costs less than a look at sixteen when one of them is it. */
-#ifndef JSON_FIND_SPECIAL_FIRST
-#define JSON_FIND_SPECIAL_FIRST 2
-#endif
 JSON_INLINE const char *find_special(const char *p, const char *end)
 {
-    const char *first = end - p > JSON_FIND_SPECIAL_FIRST ? p + JSON_FIND_SPECIAL_FIRST : end;
+    const char *first = end - p > 2 ? p + 2 : end;
 
     for (; p < first; p++) {
         if (special[(unsigned char)*p])
@@ -354,9 +349,9 @@ static bool is_finite(double d)
  */
 
 /*
- * The powers of ten from 10^JSON_POW10_FIRST to 10^JSON_POW10_LAST, each as its first
- * 128 bits, higher half first: the row of 10^e holds the number t with
- * 2^127 <= t < 2^128 and t * 2^s <= 10^e < (t + 1) * 2^s for some s.
+ * The powers of ten from 10^JSON_POW10_FIRST to 10^JSON_POW10_LAST, each as
+ * its first 128 bits, higher half first: the row of 10^e holds the number t
+ * with 2^127 <= t < 2^128 and t * 2^s <= 10^e < (t + 1) * 2^s for some s.
  * Nothing is rounded. The table is long, and is the last thing in this
  * file; tests/pow10_table.py prints it and tests/test_index.c checks every
  * row of it.
@@ -781,13 +776,14 @@ JSON_INLINE const char *utf8_run(const char *p, const char *end)
  * bytes, and one that gets on brings it back to sixteen.
  */
 typedef struct utf8_pace {
-    const char *next;   /* where the next try may be made */
-    size_t      wait;
+    uintptr_t next;     /* where the next try may be made: a number, as it may
+                         * lie past the end of the string, where C has no pointer */
+    size_t    wait;
 } utf8_pace;
 
 JSON_INLINE void utf8_pace_init(utf8_pace *pace, const char *start)
 {
-    pace->next = start + 16;
+    pace->next = (uintptr_t)start + 16;
     pace->wait = 16;
 }
 
@@ -796,14 +792,14 @@ JSON_INLINE const char *utf8_run_paced(utf8_pace *pace, const char *p, const cha
 {
     const char *q;
 
-    if (p < pace->next)
+    if ((uintptr_t)p < pace->next)
         return p;
     q = utf8_run(p, end);
     if (q != p)
         pace->wait = 16;
     else if (pace->wait < 512)
         pace->wait *= 2;
-    pace->next = q + pace->wait;
+    pace->next = (uintptr_t)q + pace->wait;
     return q;
 }
 
@@ -2166,7 +2162,8 @@ static size_t copy_plain_long(char *d, const char *s, size_t n)
 }
 #endif
 
-/* Write `n` bytes at `s` as a quoted, escaped string. */
+/* Write `n` bytes at `s` as a quoted, escaped string. `s` is not looked at
+ * when `n` is 0, and may be NULL then. */
 static void w_string(json_writer *w, const char *s, size_t n)
 {
     size_t i = 0;
@@ -2718,7 +2715,7 @@ void json_put_strn(json_writer *w, const char *s, size_t len)
 {
     if (!w_begin_value(w))
         return;
-    if (s == NULL)
+    if (s == NULL && len > 0)
         w_fail(w, JSON_ERR_USAGE);
     else
         w_string(w, s, len);
@@ -2948,7 +2945,7 @@ void json_add_strn(json_writer *w, const char *key, const char *s, size_t len)
 {
     if (!w_member(w, key))
         return;
-    if (s == NULL)
+    if (s == NULL && len > 0)
         w_fail(w, JSON_ERR_USAGE);
     else
         w_string(w, s, len);
