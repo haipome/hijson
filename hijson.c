@@ -30,58 +30,61 @@
  * JSON_NOINLINE keeps a rarely used path out of the function that calls it,
  * so that the common path stays short; JSON_INLINE puts a few short
  * functions into it for certain, which a compiler does not always do by
- * itself; LIKELY and UNLIKELY say which way a test mostly goes, so that the
- * common way is laid out straight.
+ * itself; JSON_LIKELY and JSON_UNLIKELY say which way a test mostly goes, so
+ * that the common way is laid out straight.
  *
- * COUNT_ZEROS says that the compiler can count the zero bits at either end
- * of a number, and WIDE_MUL that it multiplies two numbers of 64 bits into
- * one of 128. SSE2, which every x86-64 has, and NEON, which every 64-bit
- * ARM has, look at sixteen bytes at once: SIMD says that one of them is
- * there. SSSE3 adds a lookup of sixteen bytes in a table, which checks
- * UTF-8 sixteen bytes at a time; nearly every x86-64 has it, and the
- * library asks the processor before it uses it. LOW_BYTE_FIRST says that
- * the bytes of a number are in memory lowest first: several bytes of text
- * loaded as one number can then be taken apart with arithmetic, which is
- * done for digits and for UTF-8.
+ * JSON_COUNT_ZEROS says that the compiler can count the zero bits at either
+ * end of a number, and JSON_WIDE_MUL that it multiplies two numbers of 64
+ * bits into one of 128. SSE2, which every x86-64 has, and NEON, which every
+ * 64-bit ARM has, look at sixteen bytes at once: JSON_SIMD says that one of
+ * them is there. SSSE3 adds a lookup of sixteen bytes in a table, which
+ * checks UTF-8 sixteen bytes at a time; nearly every x86-64 has it, and the
+ * library asks the processor before it uses it. JSON_LOW_BYTE_FIRST says
+ * that the bytes of a number are in memory lowest first: several bytes of
+ * text loaded as one number can then be taken apart with arithmetic, which
+ * is done for digits and for UTF-8.
+ *
+ * Every macro and constant of this file begins with JSON_, so that it can be
+ * compiled in a project that has a SIMD or a SHORT of its own.
  */
 #if defined(__GNUC__) && !defined(JSON_PLAIN_C)
-#define JSON_NOINLINE __attribute__((noinline))
-#define JSON_INLINE   static inline __attribute__((always_inline))
-#define JSON_UNUSED   __attribute__((unused))
-#define LIKELY(x)     __builtin_expect(!!(x), 1)
-#define UNLIKELY(x)   __builtin_expect(!!(x), 0)
-#define COUNT_ZEROS   1
+#define JSON_NOINLINE       __attribute__((noinline))
+#define JSON_INLINE         static inline __attribute__((always_inline))
+#define JSON_UNUSED         __attribute__((unused))
+#define JSON_LIKELY(x)      __builtin_expect(!!(x), 1)
+#define JSON_UNLIKELY(x)    __builtin_expect(!!(x), 0)
+#define JSON_COUNT_ZEROS    1
 #ifdef __SIZEOF_INT128__
-#define WIDE_MUL      1
+#define JSON_WIDE_MUL       1
 #endif
 #if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
-#define LOW_BYTE_FIRST 1
+#define JSON_LOW_BYTE_FIRST 1
 #endif
 #if defined(__SSE2__)
 #include <emmintrin.h>
-#define SSE2          1
-#define SIMD          1
+#define JSON_SSE2           1
+#define JSON_SIMD           1
 #if defined(__SSSE3__)
 #include <tmmintrin.h>
-#define UTF8_SIMD     1
+#define JSON_UTF8_SIMD      1
 #elif defined(__has_include)
 #if __has_include(<tmmintrin.h>)
 #include <tmmintrin.h>
-#define UTF8_SIMD     1     /* used only once the processor says it has SSSE3 */
+#define JSON_UTF8_SIMD      1   /* used only once the processor says it has SSSE3 */
 #endif
 #endif
-#elif defined(__aarch64__) && defined(__ARM_NEON) && defined(LOW_BYTE_FIRST)
+#elif defined(__aarch64__) && defined(__ARM_NEON) && defined(JSON_LOW_BYTE_FIRST)
 #include <arm_neon.h>
-#define NEON          1
-#define SIMD          1
-#define UTF8_SIMD     1
+#define JSON_NEON           1
+#define JSON_SIMD           1
+#define JSON_UTF8_SIMD      1
 #endif
 #else
 #define JSON_NOINLINE
-#define JSON_INLINE   static inline
+#define JSON_INLINE         static inline
 #define JSON_UNUSED
-#define LIKELY(x)     (x)
-#define UNLIKELY(x)   (x)
+#define JSON_LIKELY(x)      (x)
+#define JSON_UNLIKELY(x)    (x)
 #endif
 
 /* ------------------------------------------------------------------------
@@ -110,7 +113,7 @@ typedef struct json_doc {
 } json_doc;
 
 /* The bytes that `n` bytes take when what follows them is aligned. */
-#define ALIGNED(n) (((n) + 7) & ~(size_t)7)
+#define JSON_ALIGNED(n) (((n) + 7) & ~(size_t)7)
 
 /*
  * The size of the first block for a text of `len` bytes, of which `text`
@@ -219,7 +222,7 @@ JSON_INLINE bool is_digit(char c)
     return c >= '0' && c <= '9';
 }
 
-#ifdef SIMD
+#ifdef JSON_SIMD
 /*
  * Sixteen bytes at a time. Each function returns a mask with a mark for
  * every byte that it looks for, the lowest for the first byte: one bit a
@@ -228,8 +231,8 @@ JSON_INLINE bool is_digit(char c)
  * SSE2, where a wider one costs an instruction in every loop, 64 with NEON.
  * first_marked() turns the lowest mark into the place of its byte, 0 to 15.
  */
-#ifdef SSE2
-#define MARK_BITS 0     /* log2 of the bits for a byte */
+#ifdef JSON_SSE2
+#define JSON_MARK_BITS 0     /* log2 of the bits for a byte */
 typedef unsigned marks;     /* sixteen bits: a wider type costs an instruction */
 
 /* The bytes that special[] marks: '"', '\\' and those below 0x20 or
@@ -257,7 +260,7 @@ JSON_INLINE unsigned first_marked(marks m)
     return (unsigned)__builtin_ctz(m);
 }
 #else
-#define MARK_BITS 2
+#define JSON_MARK_BITS 2
 typedef uint64_t marks;     /* four bits a byte */
 
 /* A byte of all ones or all zeros for each byte, to four bits each: the
@@ -279,7 +282,7 @@ JSON_INLINE marks special_marks(const char *p)
 
 JSON_INLINE unsigned first_marked(marks m)
 {
-    return (unsigned)__builtin_ctzll(m) >> MARK_BITS;
+    return (unsigned)__builtin_ctzll(m) >> JSON_MARK_BITS;
 }
 #endif
 #endif
@@ -288,18 +291,18 @@ JSON_INLINE unsigned first_marked(marks m)
  * scan_plain() this stops at `end`, for text that need not end with a NUL.
  * Escapes often come close together: the first few bytes are looked at one
  * by one, which costs less than a look at sixteen when one of them is it. */
-#ifndef FIND_SPECIAL_FIRST
-#define FIND_SPECIAL_FIRST 2
+#ifndef JSON_FIND_SPECIAL_FIRST
+#define JSON_FIND_SPECIAL_FIRST 2
 #endif
 JSON_INLINE const char *find_special(const char *p, const char *end)
 {
-    const char *first = end - p > FIND_SPECIAL_FIRST ? p + FIND_SPECIAL_FIRST : end;
+    const char *first = end - p > JSON_FIND_SPECIAL_FIRST ? p + JSON_FIND_SPECIAL_FIRST : end;
 
     for (; p < first; p++) {
         if (special[(unsigned char)*p])
             return p;
     }
-#ifdef SIMD
+#ifdef JSON_SIMD
     for (; end - p >= 16; p += 16) {
         marks found = special_marks(p);
 
@@ -319,7 +322,7 @@ static const double powers_of_ten[] = {
 };
 
 /* 2^53: every integer up to here is an exact double. */
-#define EXACT_INT_MAX 9007199254740992.0
+#define JSON_EXACT_INT_MAX 9007199254740992.0
 
 /*
  * The short ways to read and to write a real count on arithmetic that is
@@ -328,9 +331,9 @@ static const double powers_of_ten[] = {
  * There such a real is worked out with integers, like the longer ones.
  */
 #ifdef __FAST_MATH__
-#define EXACT_MATH 0
+#define JSON_EXACT_MATH 0
 #else
-#define EXACT_MATH (FLT_EVAL_METHOD == 0)
+#define JSON_EXACT_MATH (FLT_EVAL_METHOD == 0)
 #endif
 
 /* isfinite() read from the bits, because -ffast-math lets a compiler take
@@ -351,21 +354,21 @@ static bool is_finite(double d)
  */
 
 /*
- * The powers of ten from 10^POW10_FIRST to 10^POW10_LAST, each as its first
+ * The powers of ten from 10^JSON_POW10_FIRST to 10^JSON_POW10_LAST, each as its first
  * 128 bits, higher half first: the row of 10^e holds the number t with
  * 2^127 <= t < 2^128 and t * 2^s <= 10^e < (t + 1) * 2^s for some s.
  * Nothing is rounded. The table is long, and is the last thing in this
  * file; tests/pow10_table.py prints it and tests/test_index.c checks every
  * row of it.
  */
-#define POW10_FIRST (-342)
-#define POW10_LAST  324
-static const uint64_t pow10_bits[POW10_LAST - POW10_FIRST + 1][2];
+#define JSON_POW10_FIRST (-342)
+#define JSON_POW10_LAST  324
+static const uint64_t pow10_bits[JSON_POW10_LAST - JSON_POW10_FIRST + 1][2];
 
 /* The 128 bits of a * b: the higher half is returned, the lower stored. */
 JSON_INLINE uint64_t mul_wide(uint64_t a, uint64_t b, uint64_t *low)
 {
-#ifdef WIDE_MUL
+#ifdef JSON_WIDE_MUL
     __uint128_t p = (__uint128_t)a * b;
 
     *low = (uint64_t)p;
@@ -383,7 +386,7 @@ JSON_INLINE uint64_t mul_wide(uint64_t a, uint64_t b, uint64_t *low)
 /* The number of zero bits above the first one bit of `x`, which is not 0. */
 JSON_INLINE unsigned leading_zeros(uint64_t x)
 {
-#ifdef COUNT_ZEROS
+#ifdef JSON_COUNT_ZEROS
     return (unsigned)__builtin_clzll(x);
 #else
     unsigned n = 0;
@@ -447,7 +450,7 @@ static bool decimal_to_double(uint64_t w, long q, double *out)
     long e;     /* the exponent as a double stores it, 1 to 2046 */
 
     *out = 0;
-    if (w == 0 || q < POW10_FIRST)  /* 2^64 * 10^-343 is less than half the smallest double */
+    if (w == 0 || q < JSON_POW10_FIRST)  /* 2^64 * 10^-343 is less than half the smallest double */
         return true;
     if (q > 308) {      /* 10^309 is above the largest double */
         *out = double_of_bits((uint64_t)0x7ff << 52);
@@ -455,7 +458,7 @@ static bool decimal_to_double(uint64_t w, long q, double *out)
     }
     lz = leading_zeros(w);
     w <<= lz;
-    row = pow10_bits[q - POW10_FIRST];
+    row = pow10_bits[q - JSON_POW10_FIRST];
     hi = mul_wide(w, row[0], &lo);
     if ((hi & 0x1ff) == 0x1ff) {
         more = mul_wide(w, row[1] + (q >= -27 && q < 0), &unused);
@@ -589,7 +592,7 @@ static inline int utf8_decode(const char *s, const char *end, uint32_t *cp)
  */
 JSON_INLINE int utf8_len(const char *s, const char *end)
 {
-#ifdef LOW_BYTE_FIRST
+#ifdef JSON_LOW_BYTE_FIRST
     if (end - s >= 4) {
         uint32_t v;
 
@@ -603,7 +606,7 @@ JSON_INLINE int utf8_len(const char *s, const char *end)
     return utf8_decode(s, end, NULL);
 }
 
-#ifdef UTF8_SIMD
+#ifdef JSON_UTF8_SIMD
 /*
  * UTF-8 sixteen bytes at a time, by the method of Keiser and Lemire
  * ("Validating UTF-8 in less than one instruction per byte", 2021), as
@@ -615,85 +618,88 @@ JSON_INLINE int utf8_len(const char *s, const char *end)
  * be a continuation, which the tables cannot see: that is checked apart.
  */
 enum {
-    TOO_SHORT = 1 << 0,     /* 11______ 0_______ or 11______ 11______ */
-    TOO_LONG = 1 << 1,      /* 0_______ 10______ */
-    OVERLONG_3 = 1 << 2,    /* 11100000 100_____ */
-    TOO_LARGE = 1 << 3,     /* 11110100 1001____ and above */
-    SURROGATE = 1 << 4,     /* 11101101 101_____ */
-    OVERLONG_2 = 1 << 5,    /* 1100000_ 10______ */
-    TOO_LARGE_1000 = 1 << 6,    /* 11110101 1000____ and above */
-    OVERLONG_4 = 1 << 6,    /* 11110000 1000____ */
-    TWO_CONTS = 1 << 7,     /* 10______ 10______ */
-    CARRY = TOO_SHORT | TOO_LONG | TWO_CONTS
+    JSON_TOO_SHORT = 1 << 0,        /* 11______ 0_______ or 11______ 11______ */
+    JSON_TOO_LONG = 1 << 1,         /* 0_______ 10______ */
+    JSON_OVERLONG_3 = 1 << 2,       /* 11100000 100_____ */
+    JSON_TOO_LARGE = 1 << 3,        /* 11110100 1001____ and above */
+    JSON_SURROGATE = 1 << 4,        /* 11101101 101_____ */
+    JSON_OVERLONG_2 = 1 << 5,       /* 1100000_ 10______ */
+    JSON_TOO_LARGE_1000 = 1 << 6,   /* 11110101 1000____ and above */
+    JSON_OVERLONG_4 = 1 << 6,       /* 11110000 1000____ */
+    JSON_TWO_CONTS = 1 << 7,        /* 10______ 10______ */
+    JSON_CARRY = JSON_TOO_SHORT | JSON_TOO_LONG | JSON_TWO_CONTS
 };
 
 static const uint8_t utf8_byte_1_high[16] = {
-    TOO_LONG, TOO_LONG, TOO_LONG, TOO_LONG, TOO_LONG, TOO_LONG, TOO_LONG, TOO_LONG,
-    TWO_CONTS, TWO_CONTS, TWO_CONTS, TWO_CONTS,
-    TOO_SHORT | OVERLONG_2,
-    TOO_SHORT,
-    TOO_SHORT | OVERLONG_3 | SURROGATE,
-    TOO_SHORT | TOO_LARGE | TOO_LARGE_1000 | OVERLONG_4
+    JSON_TOO_LONG, JSON_TOO_LONG, JSON_TOO_LONG, JSON_TOO_LONG,
+    JSON_TOO_LONG, JSON_TOO_LONG, JSON_TOO_LONG, JSON_TOO_LONG,
+    JSON_TWO_CONTS, JSON_TWO_CONTS, JSON_TWO_CONTS, JSON_TWO_CONTS,
+    JSON_TOO_SHORT | JSON_OVERLONG_2,
+    JSON_TOO_SHORT,
+    JSON_TOO_SHORT | JSON_OVERLONG_3 | JSON_SURROGATE,
+    JSON_TOO_SHORT | JSON_TOO_LARGE | JSON_TOO_LARGE_1000 | JSON_OVERLONG_4
 };
 
 static const uint8_t utf8_byte_1_low[16] = {
-    CARRY | OVERLONG_3 | OVERLONG_2 | OVERLONG_4,
-    CARRY | OVERLONG_2,
-    CARRY,
-    CARRY,
-    CARRY | TOO_LARGE,
-    CARRY | TOO_LARGE | TOO_LARGE_1000,
-    CARRY | TOO_LARGE | TOO_LARGE_1000,
-    CARRY | TOO_LARGE | TOO_LARGE_1000,
-    CARRY | TOO_LARGE | TOO_LARGE_1000,
-    CARRY | TOO_LARGE | TOO_LARGE_1000,
-    CARRY | TOO_LARGE | TOO_LARGE_1000,
-    CARRY | TOO_LARGE | TOO_LARGE_1000,
-    CARRY | TOO_LARGE | TOO_LARGE_1000,
-    CARRY | TOO_LARGE | TOO_LARGE_1000 | SURROGATE,
-    CARRY | TOO_LARGE | TOO_LARGE_1000,
-    CARRY | TOO_LARGE | TOO_LARGE_1000
+    JSON_CARRY | JSON_OVERLONG_3 | JSON_OVERLONG_2 | JSON_OVERLONG_4,
+    JSON_CARRY | JSON_OVERLONG_2,
+    JSON_CARRY,
+    JSON_CARRY,
+    JSON_CARRY | JSON_TOO_LARGE,
+    JSON_CARRY | JSON_TOO_LARGE | JSON_TOO_LARGE_1000,
+    JSON_CARRY | JSON_TOO_LARGE | JSON_TOO_LARGE_1000,
+    JSON_CARRY | JSON_TOO_LARGE | JSON_TOO_LARGE_1000,
+    JSON_CARRY | JSON_TOO_LARGE | JSON_TOO_LARGE_1000,
+    JSON_CARRY | JSON_TOO_LARGE | JSON_TOO_LARGE_1000,
+    JSON_CARRY | JSON_TOO_LARGE | JSON_TOO_LARGE_1000,
+    JSON_CARRY | JSON_TOO_LARGE | JSON_TOO_LARGE_1000,
+    JSON_CARRY | JSON_TOO_LARGE | JSON_TOO_LARGE_1000,
+    JSON_CARRY | JSON_TOO_LARGE | JSON_TOO_LARGE_1000 | JSON_SURROGATE,
+    JSON_CARRY | JSON_TOO_LARGE | JSON_TOO_LARGE_1000,
+    JSON_CARRY | JSON_TOO_LARGE | JSON_TOO_LARGE_1000
 };
 
 static const uint8_t utf8_byte_2_high[16] = {
-    TOO_SHORT, TOO_SHORT, TOO_SHORT, TOO_SHORT, TOO_SHORT, TOO_SHORT, TOO_SHORT, TOO_SHORT,
-    TOO_LONG | OVERLONG_2 | TWO_CONTS | OVERLONG_3 | TOO_LARGE_1000 | OVERLONG_4,
-    TOO_LONG | OVERLONG_2 | TWO_CONTS | OVERLONG_3 | TOO_LARGE,
-    TOO_LONG | OVERLONG_2 | TWO_CONTS | SURROGATE | TOO_LARGE,
-    TOO_LONG | OVERLONG_2 | TWO_CONTS | SURROGATE | TOO_LARGE,
-    TOO_SHORT, TOO_SHORT, TOO_SHORT, TOO_SHORT
+    JSON_TOO_SHORT, JSON_TOO_SHORT, JSON_TOO_SHORT, JSON_TOO_SHORT,
+    JSON_TOO_SHORT, JSON_TOO_SHORT, JSON_TOO_SHORT, JSON_TOO_SHORT,
+    JSON_TOO_LONG | JSON_OVERLONG_2 | JSON_TWO_CONTS | JSON_OVERLONG_3 | JSON_TOO_LARGE_1000 |
+        JSON_OVERLONG_4,
+    JSON_TOO_LONG | JSON_OVERLONG_2 | JSON_TWO_CONTS | JSON_OVERLONG_3 | JSON_TOO_LARGE,
+    JSON_TOO_LONG | JSON_OVERLONG_2 | JSON_TWO_CONTS | JSON_SURROGATE | JSON_TOO_LARGE,
+    JSON_TOO_LONG | JSON_OVERLONG_2 | JSON_TWO_CONTS | JSON_SURROGATE | JSON_TOO_LARGE,
+    JSON_TOO_SHORT, JSON_TOO_SHORT, JSON_TOO_SHORT, JSON_TOO_SHORT
 };
 
-/* The operations, for SSSE3 and NEON alike. V_BEFORE(cur, prev, n) is the
+/* The operations, for SSSE3 and NEON alike. JSON_V_BEFORE(cur, prev, n) is the
  * sixteen bytes that begin n bytes before `cur`. */
-#ifdef SSE2
+#ifdef JSON_SSE2
 typedef __m128i u8x16;
-#define V_LOAD(p)              _mm_loadu_si128((const __m128i *)(const void *)(p))
-#define V_SET(c)               _mm_set1_epi8((char)(c))
-#define V_OR(a, b)             _mm_or_si128(a, b)
-#define V_AND(a, b)            _mm_and_si128(a, b)
-#define V_XOR(a, b)            _mm_xor_si128(a, b)
-#define V_EQ(a, b)             _mm_cmpeq_epi8(a, b)
-#define V_SUBS(a, b)           _mm_subs_epu8(a, b)
-#define V_HIGH4(a)             _mm_and_si128(_mm_srli_epi16(a, 4), V_SET(0x0f))
-#define V_LOOKUP(table, i)     _mm_shuffle_epi8(table, i)
-#define V_BEFORE(cur, prev, n) _mm_alignr_epi8(cur, prev, 16 - (n))
-#define V_ANY(a)               (_mm_movemask_epi8(_mm_cmpeq_epi8(a, _mm_setzero_si128())) != 0xffff)
-#define UTF8_TARGET            __attribute__((target("ssse3")))
+#define JSON_V_LOAD(p)              _mm_loadu_si128((const __m128i *)(const void *)(p))
+#define JSON_V_SET(c)               _mm_set1_epi8((char)(c))
+#define JSON_V_OR(a, b)             _mm_or_si128(a, b)
+#define JSON_V_AND(a, b)            _mm_and_si128(a, b)
+#define JSON_V_XOR(a, b)            _mm_xor_si128(a, b)
+#define JSON_V_EQ(a, b)             _mm_cmpeq_epi8(a, b)
+#define JSON_V_SUBS(a, b)           _mm_subs_epu8(a, b)
+#define JSON_V_HIGH4(a)             _mm_and_si128(_mm_srli_epi16(a, 4), JSON_V_SET(0x0f))
+#define JSON_V_LOOKUP(table, i)     _mm_shuffle_epi8(table, i)
+#define JSON_V_BEFORE(cur, prev, n) _mm_alignr_epi8(cur, prev, 16 - (n))
+#define JSON_V_ANY(a)               (_mm_movemask_epi8(_mm_cmpeq_epi8(a, _mm_setzero_si128())) != 0xffff)
+#define JSON_UTF8_TARGET            __attribute__((target("ssse3")))
 #else
 typedef uint8x16_t u8x16;
-#define V_LOAD(p)              vld1q_u8((const uint8_t *)(const void *)(p))
-#define V_SET(c)               vdupq_n_u8((uint8_t)(c))
-#define V_OR(a, b)             vorrq_u8(a, b)
-#define V_AND(a, b)            vandq_u8(a, b)
-#define V_XOR(a, b)            veorq_u8(a, b)
-#define V_EQ(a, b)             vceqq_u8(a, b)
-#define V_SUBS(a, b)           vqsubq_u8(a, b)
-#define V_HIGH4(a)             vshrq_n_u8(a, 4)
-#define V_LOOKUP(table, i)     vqtbl1q_u8(table, i)
-#define V_BEFORE(cur, prev, n) vextq_u8(prev, cur, 16 - (n))
-#define V_ANY(a)               (vmaxvq_u8(a) != 0)
-#define UTF8_TARGET
+#define JSON_V_LOAD(p)              vld1q_u8((const uint8_t *)(const void *)(p))
+#define JSON_V_SET(c)               vdupq_n_u8((uint8_t)(c))
+#define JSON_V_OR(a, b)             vorrq_u8(a, b)
+#define JSON_V_AND(a, b)            vandq_u8(a, b)
+#define JSON_V_XOR(a, b)            veorq_u8(a, b)
+#define JSON_V_EQ(a, b)             vceqq_u8(a, b)
+#define JSON_V_SUBS(a, b)           vqsubq_u8(a, b)
+#define JSON_V_HIGH4(a)             vshrq_n_u8(a, 4)
+#define JSON_V_LOOKUP(table, i)     vqtbl1q_u8(table, i)
+#define JSON_V_BEFORE(cur, prev, n) vextq_u8(prev, cur, 16 - (n))
+#define JSON_V_ANY(a)               (vmaxvq_u8(a) != 0)
+#define JSON_UTF8_TARGET
 #endif
 
 /*
@@ -702,28 +708,30 @@ typedef uint8x16_t u8x16;
  * to the end of a whole character. Where it stops, the caller goes on byte
  * by byte, and finds there whatever made it stop, an error included.
  */
-UTF8_TARGET
+JSON_UTF8_TARGET
 static const char *utf8_run_simd(const char *p, const char *end)
 {
-    const u8x16 byte_1_high = V_LOAD(utf8_byte_1_high), byte_1_low = V_LOAD(utf8_byte_1_low);
-    const u8x16 byte_2_high = V_LOAD(utf8_byte_2_high);
-    u8x16 prev = V_SET(0);      /* as if ASCII came before */
+    const u8x16 byte_1_high = JSON_V_LOAD(utf8_byte_1_high);
+    const u8x16 byte_1_low = JSON_V_LOAD(utf8_byte_1_low);
+    const u8x16 byte_2_high = JSON_V_LOAD(utf8_byte_2_high);
+    u8x16 prev = JSON_V_SET(0);      /* as if ASCII came before */
     const char *start = p;
 
     for (; end - p >= 16; p += 16) {
-        u8x16 in = V_LOAD(p);
-        u8x16 prev1 = V_BEFORE(in, prev, 1);
-        u8x16 stop = V_OR(V_OR(V_EQ(in, V_SET('"')), V_EQ(in, V_SET('\\'))),
-                          V_EQ(V_SUBS(in, V_SET(0x1f)), V_SET(0)));
-        u8x16 error = V_AND(V_AND(V_LOOKUP(byte_1_high, V_HIGH4(prev1)),
-                                  V_LOOKUP(byte_1_low, V_AND(prev1, V_SET(0x0f)))),
-                            V_LOOKUP(byte_2_high, V_HIGH4(in)));
+        u8x16 in = JSON_V_LOAD(p);
+        u8x16 prev1 = JSON_V_BEFORE(in, prev, 1);
+        u8x16 stop = JSON_V_OR(JSON_V_OR(JSON_V_EQ(in, JSON_V_SET('"')), JSON_V_EQ(in, JSON_V_SET('\\'))),
+                               JSON_V_EQ(JSON_V_SUBS(in, JSON_V_SET(0x1f)), JSON_V_SET(0)));
+        u8x16 error = JSON_V_AND(JSON_V_AND(JSON_V_LOOKUP(byte_1_high, JSON_V_HIGH4(prev1)),
+                                            JSON_V_LOOKUP(byte_1_low, JSON_V_AND(prev1, JSON_V_SET(0x0f)))),
+                                 JSON_V_LOOKUP(byte_2_high, JSON_V_HIGH4(in)));
         /* 0xe0 and above two bytes back, 0xf0 and above three bytes back */
-        u8x16 must_continue = V_AND(V_OR(V_SUBS(V_BEFORE(in, prev, 2), V_SET(0xe0 - 0x80)),
-                                         V_SUBS(V_BEFORE(in, prev, 3), V_SET(0xf0 - 0x80))),
-                                    V_SET(0x80));
+        u8x16 must_continue = JSON_V_AND(
+            JSON_V_OR(JSON_V_SUBS(JSON_V_BEFORE(in, prev, 2), JSON_V_SET(0xe0 - 0x80)),
+                      JSON_V_SUBS(JSON_V_BEFORE(in, prev, 3), JSON_V_SET(0xf0 - 0x80))),
+            JSON_V_SET(0x80));
 
-        if (V_ANY(V_OR(stop, V_XOR(error, must_continue))))
+        if (JSON_V_ANY(JSON_V_OR(stop, JSON_V_XOR(error, must_continue))))
             break;
         prev = in;
     }
@@ -743,7 +751,7 @@ static const char *utf8_run_simd(const char *p, const char *end)
 /* Whether utf8_run_simd() can run here: on x86 the processor is asked. */
 JSON_INLINE bool utf8_simd_ok(void)
 {
-#if defined(NEON) || defined(__SSSE3__)
+#if defined(JSON_NEON) || defined(__SSSE3__)
     return true;
 #else
     return __builtin_cpu_supports("ssse3");
@@ -755,7 +763,7 @@ JSON_INLINE bool utf8_simd_ok(void)
  * processor can, for the byte-by-byte check after it to take over. */
 JSON_INLINE const char *utf8_run(const char *p, const char *end)
 {
-#ifdef UTF8_SIMD
+#ifdef JSON_UTF8_SIMD
     if (end - p >= 32 && utf8_simd_ok())
         return utf8_run_simd(p, end);
 #endif
@@ -882,7 +890,7 @@ static bool fail_unexpected(parser *ps, char *pos, const char *msg)
 static char *skip_ws_slow(parser *ps, char *p)
 {
     for (;;) {
-#ifdef SSE2
+#ifdef JSON_SSE2
         /* indentation: the spaces among the next sixteen bytes, at once. Not
          * with NEON: a mask takes longer to reach a register there, and with
          * the short runs of most texts the loop below is faster. */
@@ -915,7 +923,7 @@ static char *skip_ws_slow(parser *ps, char *p)
 
 /* Skip whitespace. Most places have none, or the one space that many texts
  * have after a ':' and a ',', and those are passed without a call. */
-#define SKIP_WS(cur)                                        \
+#define JSON_SKIP_WS(cur)                                   \
     do {                                                    \
         if (*(cur) == ' ')                                  \
             (cur)++;                                        \
@@ -954,12 +962,12 @@ static bool grow_stack(parser *ps, json_val **sp, char *pos)
  */
 static json_val *alloc_vals(parser *ps, size_t n)
 {
-    enum { FIRST = (1024 - sizeof(json_block)) / sizeof(json_val) };
+    enum { JSON_FIRST = (1024 - sizeof(json_block)) / sizeof(json_val) };
     json_block *b = ps->block;
     json_val *vals;
 
     if (b->cap - ps->block_len < n) {
-        size_t cap = ps->block_cap ? ps->block_cap * 2 : FIRST;
+        size_t cap = ps->block_cap ? ps->block_cap * 2 : JSON_FIRST;
 
         if (n > cap)
             cap = n;
@@ -1001,12 +1009,12 @@ static void terminate_raw(parser *ps)
  */
 JSON_INLINE char *scan_plain(char *p, const char *end)
 {
-#define AT(i) if (special[(unsigned char)p[i]]) return p + (i);
-    AT(0) AT(1) AT(2) AT(3) AT(4) AT(5) AT(6) AT(7)
-    AT(8) AT(9) AT(10) AT(11) AT(12) AT(13) AT(14) AT(15)
-#undef AT
+#define JSON_AT(i) if (special[(unsigned char)p[i]]) return p + (i);
+    JSON_AT(0) JSON_AT(1) JSON_AT(2) JSON_AT(3) JSON_AT(4) JSON_AT(5) JSON_AT(6) JSON_AT(7)
+    JSON_AT(8) JSON_AT(9) JSON_AT(10) JSON_AT(11) JSON_AT(12) JSON_AT(13) JSON_AT(14) JSON_AT(15)
+#undef JSON_AT
     p += 16;
-#ifdef SIMD
+#ifdef JSON_SIMD
     for (; end - p >= 16; p += 16) {
         marks found = special_marks(p);
 
@@ -1218,7 +1226,7 @@ static bool parse_real_slow(parser *ps, char *s, size_t n, double *out)
  * lowest byte, so it is left out where bytes are in the other order, and
  * the digits are then read one by one.
  */
-#ifdef LOW_BYTE_FIRST
+#ifdef JSON_LOW_BYTE_FIRST
 JSON_INLINE bool eight_digits(const char *p, uint64_t *out)
 {
     uint64_t v;
@@ -1340,7 +1348,7 @@ static char *parse_number_tail(parser *ps, char *start, char *p, uint64_t mant, 
      * result. Other numbers are worked out with integers, and strtod() is
      * asked only when that cannot tell.
      */
-    if (EXACT_MATH && exact && mant <= (uint64_t)EXACT_INT_MAX && scale >= -22 && scale <= 22) {
+    if (JSON_EXACT_MATH && exact && mant <= (uint64_t)JSON_EXACT_INT_MAX && scale >= -22 && scale <= 22) {
         d = (double)mant;
         d = scale < 0 ? d / powers_of_ten[-scale] : d * powers_of_ten[scale];
         if (neg)
@@ -1396,7 +1404,7 @@ invalid:
 #ifndef JSON_INDEX_MIN
 #define JSON_INDEX_MIN 64
 #endif
-#define INDEX_MAX (UINT32_MAX / 4)  /* pairs; more than any memory holds */
+#define JSON_INDEX_MAX (UINT32_MAX / 4)  /* pairs; more than any memory holds */
 
 static uint32_t hash_key(const char *s, size_t n)
 {
@@ -1425,7 +1433,7 @@ static uint32_t hash_key(const char *s, size_t n)
 }
 
 /* The slots for `pairs` pairs: a power of two, at most two thirds in use.
- * No more than 2^31 while INDEX_MAX is respected. */
+ * No more than 2^31 while JSON_INDEX_MAX is respected. */
 static size_t index_slots(size_t pairs)
 {
     size_t slots = 8;
@@ -1500,7 +1508,7 @@ static bool close_container(parser *ps, const json_val *first, size_t n, bool ob
     json_val *kids = NULL;
     unsigned mark = 0;
 
-    if (pairs > JSON_INDEX_MIN && pairs <= INDEX_MAX)
+    if (pairs > JSON_INDEX_MIN && pairs <= JSON_INDEX_MAX)
         room = ((index_slots(pairs) + 1) * sizeof(uint32_t) + sizeof(json_val) - 1) / sizeof(json_val);
     if (n > 0) {
         kids = alloc_vals(ps, n + room);
@@ -1517,12 +1525,12 @@ static bool close_container(parser *ps, const json_val *first, size_t n, bool ob
 
 /* The string at `cur`, which is at its opening quote, into `*(v)`. Most are
  * plain ASCII up to the closing quote, and are done here. */
-#define STRING(v)                                                               \
+#define JSON_STRING(v)                                                          \
     do {                                                                        \
         char *start_ = cur + 1;                                                 \
         char *p_ = scan_plain(start_, ps->end);                                 \
                                                                                 \
-        if (LIKELY(*p_ == '"')) {                                               \
+        if (JSON_LIKELY(*p_ == '"')) {                                          \
             *p_ = '\0';                                                         \
             (v)->tag = make_tag(JSON_TYPE_STR | JSON_TAG_PLAIN, (size_t)(p_ - start_)); \
             (v)->u.str = start_;                                                \
@@ -1557,15 +1565,15 @@ static bool parse_text(parser *ps, char *cur, json_val *root)
     goto value;
 
 key:
-    if (UNLIKELY(*cur != '"')) {
-        SKIP_WS(cur);
+    if (JSON_UNLIKELY(*cur != '"')) {
+        JSON_SKIP_WS(cur);
         if (*cur != '"')
             return fail_unexpected(ps, cur, "expected a string key");
     }
-    STRING(sp);
+    JSON_STRING(sp);
     sp++;
-    if (UNLIKELY(*cur != ':')) {
-        SKIP_WS(cur);
+    if (JSON_UNLIKELY(*cur != ':')) {
+        JSON_SKIP_WS(cur);
         if (*cur != ':')
             return fail_unexpected(ps, cur, "expected ':'");
     }
@@ -1575,7 +1583,7 @@ key:
 
 value:
     if (*cur == '"') {
-        STRING(sp);
+        JSON_STRING(sp);
     } else if (is_digit(*cur) || *cur == '-') {
         /* An integer of at most 19 digits is read here. Anything more, and
          * every error, is left to parse_number_tail(). */
@@ -1588,7 +1596,7 @@ value:
         if (*p == '0') {
             p++;
         } else {
-#ifdef LOW_BYTE_FIRST
+#ifdef JSON_LOW_BYTE_FIRST
             uint64_t eight;
 
             /* a long number, as a time in milliseconds or a large id is */
@@ -1600,7 +1608,7 @@ value:
             for (; is_digit(*p); p++)
                 mant = mant * 10 + (unsigned)(*p - '0');
         }
-        if (UNLIKELY(p == digits || p - digits > 19 || *p == '.' || *p == 'e' || *p == 'E' ||
+        if (JSON_UNLIKELY(p == digits || p - digits > 19 || *p == '.' || *p == 'e' || *p == 'E' ||
                      is_digit(*p) || raw || (neg && mant > (uint64_t)INT64_MAX + 1))) {
             cur = parse_number_tail(ps, start, p, mant, sp);
             if (cur == NULL)
@@ -1627,7 +1635,7 @@ value:
             return fail_at(ps, cur, JSON_ERR_DEPTH, "nesting too deep");
         /* The key of this container, if it has one, is on the stack and no
          * value has followed it: there may be room for one value only. */
-        if (UNLIKELY(sp > full)) {
+        if (JSON_UNLIKELY(sp > full)) {
             if (!grow_stack(ps, &sp, cur))
                 return false;
             full = ps->stack_end - 2;
@@ -1642,7 +1650,7 @@ value:
             goto close;
         }
         if (*cur != '"') {
-            SKIP_WS(cur);
+            JSON_SKIP_WS(cur);
             if (*cur == '}') {
                 cur++;
                 goto close;
@@ -1672,23 +1680,23 @@ value:
     sp++;
 
 after:      /* a value is complete */
-    if (UNLIKELY(depth == 0)) {
-        SKIP_WS(cur);
+    if (JSON_UNLIKELY(depth == 0)) {
+        JSON_SKIP_WS(cur);
         if (cur != ps->end)
             return fail_at(ps, cur, JSON_ERR_SYNTAX, "unexpected content after the value");
         *root = ps->stack[0];
         return true;
     }
-    if (UNLIKELY(sp > full)) {
+    if (JSON_UNLIKELY(sp > full)) {
         if (!grow_stack(ps, &sp, cur))
             return false;
         full = ps->stack_end - 2;
     }
     if (*cur != ',' && *cur != (obj ? '}' : ']'))
-        SKIP_WS(cur);
+        JSON_SKIP_WS(cur);
     if (*cur == ',') {
         cur++;
-        if (UNLIKELY(raw))
+        if (JSON_UNLIKELY(raw))
             terminate_raw(ps);
         if (*cur == ' ')
             cur++;
@@ -1699,7 +1707,7 @@ after:      /* a value is complete */
     if (*cur != (obj ? '}' : ']'))
         return fail_unexpected(ps, cur, obj ? "expected ',' or '}'" : "expected ',' or ']'");
     cur++;
-    if (UNLIKELY(raw))
+    if (JSON_UNLIKELY(raw))
         terminate_raw(ps);
 
 close:
@@ -1779,7 +1787,7 @@ json_val *json_parse(const char *data, size_t len, uint32_t flags, json_err *err
         return NULL;
     }
     if (len < SIZE_MAX - 4096) {    /* the sizes below cannot wrap */
-        room = ALIGNED(len + 1);
+        room = JSON_ALIGNED(len + 1);
         cap = first_cap(len, room);
         doc = JSON_MALLOC(doc_size(room, cap));
     }
@@ -1854,13 +1862,13 @@ json_val *json_parse_file(const char *path, uint32_t flags, json_err *err)
     /* The buffer grew by doubling. Now that the length is known, make it
      * what the text and the first block need, which is mostly less. */
     if (len < SIZE_MAX - 4096)
-        sized = JSON_REALLOC(doc, doc_size(ALIGNED(len + 1), first_cap(len, ALIGNED(len + 1))));
+        sized = JSON_REALLOC(doc, doc_size(JSON_ALIGNED(len + 1), first_cap(len, JSON_ALIGNED(len + 1))));
     if (sized == NULL) {
         set_err(err, JSON_ERR_NOMEM, "out of memory", 0, 0, 0);
         goto fail;
     }
     doc = sized;
-    doc_init(doc, ALIGNED(len + 1), first_cap(len, ALIGNED(len + 1)));
+    doc_init(doc, JSON_ALIGNED(len + 1), first_cap(len, JSON_ALIGNED(len + 1)));
     text = (char *)(doc + 1);
     text[len] = '\0';
     return doc_parse(doc, text, len, flags, err);
@@ -1904,9 +1912,9 @@ const json_val *json_obj_index_get_(const json_val *obj, const char *key, size_t
  * level, which takes exactly one value.
  * --------------------------------------------------------------------- */
 
-#define ST_OBJ    0x01      /* this level is an object */
-#define ST_ITEMS  0x02      /* something was written at this level */
-#define ST_KEY    0x04      /* a key was written and waits for its value */
+#define JSON_ST_OBJ    0x01      /* this level is an object */
+#define JSON_ST_ITEMS  0x02      /* something was written at this level */
+#define JSON_ST_KEY    0x04      /* a key was written and waits for its value */
 
 /* Record the first error. Always returns false. */
 static bool w_fail(json_writer *w, int code)
@@ -1990,21 +1998,21 @@ static inline bool w_begin_value(json_writer *w)
     if (w == NULL || w->err != JSON_OK)
         return false;
     st = &w->state[w->depth];
-    if (*st & ST_OBJ) {
-        if (!(*st & ST_KEY))
+    if (*st & JSON_ST_OBJ) {
+        if (!(*st & JSON_ST_KEY))
             return w_fail(w, JSON_ERR_USAGE);
-        *st &= (uint8_t)~ST_KEY;    /* json_put_key() wrote the separator */
+        *st &= (uint8_t)~JSON_ST_KEY;    /* json_put_key() wrote the separator */
         return true;
     }
     if (w->depth == 0) {
-        if (*st & ST_ITEMS)
+        if (*st & JSON_ST_ITEMS)
             return w_fail(w, JSON_ERR_USAGE);
     } else {
-        if (*st & ST_ITEMS)
+        if (*st & JSON_ST_ITEMS)
             w_putc(w, ',');
         w_newline(w, w->depth);
     }
-    *st |= ST_ITEMS;
+    *st |= JSON_ST_ITEMS;
     return w->err == JSON_OK;
 }
 
@@ -2032,12 +2040,12 @@ static void w_close(json_writer *w, char bracket, uint8_t type)
     if (w == NULL || w->err != JSON_OK)
         return;
     st = w->state[w->depth];
-    if (w->depth == 0 || (st & ST_OBJ) != type || (st & ST_KEY)) {
+    if (w->depth == 0 || (st & JSON_ST_OBJ) != type || (st & JSON_ST_KEY)) {
         w_fail(w, JSON_ERR_USAGE);
         return;
     }
     w->depth--;
-    if (st & ST_ITEMS)
+    if (st & JSON_ST_ITEMS)
         w_newline(w, w->depth);
     w_putc(w, bracket);
 }
@@ -2136,7 +2144,7 @@ static void w_string_slow(json_writer *w, const char *s, size_t n, size_t plain)
     w_putc(w, '"');
 }
 
-#ifdef SIMD
+#ifdef JSON_SIMD
 /* For w_string(): copy the `n` bytes at `s` to `d` up to the first that
  * needs escaping, sixteen at a time, and return how many were plain. Kept
  * out of the callers of w_string(), where strings are mostly short. */
@@ -2174,7 +2182,7 @@ static void w_string(json_writer *w, const char *s, size_t n)
         for (; i < n && !special[(unsigned char)s[i]]; i++)
             d[i] = s[i];
     } else {
-#ifdef SIMD
+#ifdef JSON_SIMD
         i = copy_plain_long(d, s, n);
 #else
         /* long: checked eight bytes at a time, then copied at once */
@@ -2207,17 +2215,17 @@ static void w_string(json_writer *w, const char *s, size_t n)
  * which for the keys and short strings of a message is the fastest way.
  * There is always a byte to read at s[i]: no NUL came before it.
  */
-enum { SHORT = 32 };
+enum { JSON_SHORT = 32 };
 
 JSON_INLINE size_t copy_plain(char *d, const char *s)
 {
-#define AT(i) if (special[(unsigned char)s[i]]) return i; d[i] = s[i];
-    AT(0) AT(1) AT(2) AT(3) AT(4) AT(5) AT(6) AT(7)
-    AT(8) AT(9) AT(10) AT(11) AT(12) AT(13) AT(14) AT(15)
-    AT(16) AT(17) AT(18) AT(19) AT(20) AT(21) AT(22) AT(23)
-    AT(24) AT(25) AT(26) AT(27) AT(28) AT(29) AT(30) AT(31)
-#undef AT
-    return SHORT;
+#define JSON_AT(i) if (special[(unsigned char)s[i]]) return i; d[i] = s[i];
+    JSON_AT(0) JSON_AT(1) JSON_AT(2) JSON_AT(3) JSON_AT(4) JSON_AT(5) JSON_AT(6) JSON_AT(7)
+    JSON_AT(8) JSON_AT(9) JSON_AT(10) JSON_AT(11) JSON_AT(12) JSON_AT(13) JSON_AT(14) JSON_AT(15)
+    JSON_AT(16) JSON_AT(17) JSON_AT(18) JSON_AT(19) JSON_AT(20) JSON_AT(21) JSON_AT(22) JSON_AT(23)
+    JSON_AT(24) JSON_AT(25) JSON_AT(26) JSON_AT(27) JSON_AT(28) JSON_AT(29) JSON_AT(30) JSON_AT(31)
+#undef JSON_AT
+    return JSON_SHORT;
 }
 
 /*
@@ -2227,11 +2235,11 @@ JSON_INLINE size_t copy_plain(char *d, const char *s)
  */
 static void w_cstring(json_writer *w, const char *s)
 {
-    if (LIKELY(w->cap - w->len >= SHORT + 3)) {     /* two quotes and the NUL */
+    if (JSON_LIKELY(w->cap - w->len >= JSON_SHORT + 3)) {     /* two quotes and the NUL */
         char *d = w->buf + w->len;
         size_t i = copy_plain(d + 1, s);
 
-        if (LIKELY(s[i] == '\0')) {
+        if (JSON_LIKELY(s[i] == '\0')) {
             d[0] = '"';
             d[i + 1] = '"';
             w->len += i + 2;
@@ -2275,7 +2283,7 @@ static const char digit_pairs[] =   /* "00" to "99": two digits for one division
  * elsewhere, a division for every four digits. */
 JSON_INLINE unsigned count_digits(uint64_t n)
 {
-#ifdef COUNT_ZEROS
+#ifdef JSON_COUNT_ZEROS
     static const uint64_t powers[] = {
         1u, 10u, 100u, 1000u, 10000u, 100000u, 1000000u, 10000000u, 100000000u, 1000000000u,
         10000000000u, 100000000000u, 1000000000000u, 10000000000000u, 100000000000000u,
@@ -2385,12 +2393,12 @@ void json_writer_reset(json_writer *w)
 
 void json_begin_obj(json_writer *w)
 {
-    w_open(w, '{', ST_OBJ);
+    w_open(w, '{', JSON_ST_OBJ);
 }
 
 void json_end_obj(json_writer *w)
 {
-    w_close(w, '}', ST_OBJ);
+    w_close(w, '}', JSON_ST_OBJ);
 }
 
 void json_begin_arr(json_writer *w)
@@ -2412,9 +2420,9 @@ static bool w_begin_key(json_writer *w, const char *key)
     if (w == NULL || w->err != JSON_OK)
         return false;
     st = w->state[w->depth];
-    if (!(st & ST_OBJ) || (st & ST_KEY) || key == NULL)
+    if (!(st & JSON_ST_OBJ) || (st & JSON_ST_KEY) || key == NULL)
         return w_fail(w, JSON_ERR_USAGE);
-    if (st & ST_ITEMS)
+    if (st & JSON_ST_ITEMS)
         w_putc(w, ',');
     w_newline(w, w->depth);
     return true;
@@ -2426,7 +2434,7 @@ static void w_end_key(json_writer *w)
         w_append(w, ": ", 2);
     else
         w_putc(w, ':');
-    w->state[w->depth] |= ST_ITEMS | ST_KEY;
+    w->state[w->depth] |= JSON_ST_ITEMS | JSON_ST_KEY;
 }
 
 void json_put_keyn(json_writer *w, const char *key, size_t len)
@@ -2455,31 +2463,31 @@ static bool w_member(json_writer *w, const char *key)
 {
     uint8_t *st;
 
-    if (UNLIKELY(w == NULL || w->err != JSON_OK))
+    if (JSON_UNLIKELY(w == NULL || w->err != JSON_OK))
         return false;
     st = &w->state[w->depth];
-    if (UNLIKELY((*st & (ST_OBJ | ST_KEY)) != ST_OBJ || key == NULL))
+    if (JSON_UNLIKELY((*st & (JSON_ST_OBJ | JSON_ST_KEY)) != JSON_ST_OBJ || key == NULL))
         return w_fail(w, JSON_ERR_USAGE);
-    if (LIKELY(!(w->flags & JSON_WRITE_PRETTY) && w->cap - w->len >= SHORT + 5)) {
+    if (JSON_LIKELY(!(w->flags & JSON_WRITE_PRETTY) && w->cap - w->len >= JSON_SHORT + 5)) {
         /* room for a comma, the key in quotes, the colon and the NUL */
         char *d = w->buf + w->len;
         size_t i;
 
         *d = ',';
-        d += (*st & ST_ITEMS) != 0;     /* the comma stays only after another member */
+        d += (*st & JSON_ST_ITEMS) != 0;     /* the comma stays only after another member */
         i = copy_plain(d + 1, key);
-        if (LIKELY(key[i] == '\0')) {
+        if (JSON_LIKELY(key[i] == '\0')) {
             d[0] = '"';
             d[i + 1] = '"';
             d[i + 2] = ':';
             w->len = (size_t)(d - w->buf) + i + 3;
-            *st |= ST_ITEMS;
+            *st |= JSON_ST_ITEMS;
             return true;
         }
     }
-    if (*st & ST_ITEMS)
+    if (*st & JSON_ST_ITEMS)
         w_putc(w, ',');
-    *st |= ST_ITEMS;
+    *st |= JSON_ST_ITEMS;
     w_newline(w, w->depth);
     w_cstring(w, key);
     w_append(w, ": ", w->flags & JSON_WRITE_PRETTY ? 2 : 1);
@@ -2583,7 +2591,7 @@ static uint64_t shortest_digits(uint64_t bits, int *power)
     k = (long)((q * (int64_t)1262611 - (closer ? 524031 : 0) + ((int64_t)400 << 22)) >> 22) - 400;
     /* 10^-k has to be rounded up: one more than its row, which is rounded
      * down, unless the row is the whole power */
-    row = pow10_bits[-k - POW10_FIRST];
+    row = pow10_bits[-k - JSON_POW10_FIRST];
     g_hi = row[0];
     g_lo = row[1] + (k > 0 || k < -55);
     h = q + log2_pow10(-k) + 1;     /* 1 to 4: what the two powers leave over */
@@ -2965,7 +2973,7 @@ void json_add_val(json_writer *w, const char *key, const json_val *v)
 void json_add_obj(json_writer *w, const char *key)
 {
     if (w_member(w, key))
-        w_push(w, '{', ST_OBJ);
+        w_push(w, '{', JSON_ST_OBJ);
 }
 
 void json_add_arr(json_writer *w, const char *key)
@@ -2978,7 +2986,7 @@ const char *json_writer_data(json_writer *w, size_t *len)
 {
     if (w == NULL)
         return NULL;
-    if (w->depth != 0 || !(w->state[0] & ST_ITEMS))
+    if (w->depth != 0 || !(w->state[0] & JSON_ST_ITEMS))
         w_fail(w, JSON_ERR_USAGE);      /* nothing written, or a container is open */
     if (w->err != JSON_OK)
         return NULL;
@@ -3021,7 +3029,7 @@ int json_writer_to_file(json_writer *w, const char *path)
 /* The powers of ten, described where pow10_bits is declared: data, two to
  * a line, with the exponent of the first at the end of the line. */
 
-static const uint64_t pow10_bits[POW10_LAST - POW10_FIRST + 1][2] = {
+static const uint64_t pow10_bits[JSON_POW10_LAST - JSON_POW10_FIRST + 1][2] = {
     {0xeef453d6923bd65a, 0x113faa2906a13b3f}, {0x9558b4661b6565f8, 0x4ac7ca59a424c507},     /* -342 */
     {0xbaaee17fa23ebf76, 0x5d79bcf00d2df649}, {0xe95a99df8ace6f53, 0xf4d82c2c107973dc},     /* -340 */
     {0x91d8a02bb6c10594, 0x79071b9b8a4be869}, {0xb64ec836a47146f9, 0x9748e2826cdee284},     /* -338 */

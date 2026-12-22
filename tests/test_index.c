@@ -223,7 +223,7 @@ static void test_find_special(void)
 
 static bool utf8_simd_ok_for_tests(void)
 {
-#ifdef UTF8_SIMD
+#ifdef JSON_UTF8_SIMD
     return utf8_simd_ok();
 #else
     return false;
@@ -423,8 +423,8 @@ static void test_pow10_table(void)
     size_t wrong = 0;
     long e, i;
 
-    for (e = POW10_FIRST; e <= POW10_LAST; e++) {
-        const uint64_t *row = pow10_bits[e - POW10_FIRST];
+    for (e = JSON_POW10_FIRST; e <= JSON_POW10_LAST; e++) {
+        const uint64_t *row = pow10_bits[e - JSON_POW10_FIRST];
         big low, high;
         int bits;
 
